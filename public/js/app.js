@@ -10,6 +10,7 @@ import { renderRecipe } from './views/recipe.js';
 import { renderShopping } from './views/shopping.js';
 import { renderCategories } from './views/categories.js';
 import { renderAccount } from './views/account.js';
+import { renderShared } from './views/shared.js';
 
 const app = document.getElementById('app');
 
@@ -33,6 +34,8 @@ const routes = [
   { path: /^\/shopping$/, view: renderShopping, nav: 'shopping' },
   { path: /^\/categories$/, view: renderCategories, nav: 'recipes' },
   { path: /^\/account$/, view: renderAccount, nav: 'account' },
+  // A recipe someone shared: open to everyone with the link.
+  { path: /^\/s\/([\w-]+)$/, view: renderShared, nav: 'recipes', anyone: true },
 ];
 
 const NAV = [
@@ -94,7 +97,7 @@ async function render() {
     setRoute('/reset-password', true);
     return render();
   }
-  if (!route.public && !state.user) {
+  if (!route.public && !route.anyone && !state.user) {
     const next = url.pathname + url.search;
     setRoute(next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`, true);
     return render();

@@ -90,10 +90,11 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
             <a class="btn primary" href="#/recipe/${id}/cook" data-link>${icon('chef')} Start cooking</a>
             <a class="btn" href="#/recipe/${id}/edit" data-link>${icon('pencil')} Edit</a>
             <button class="btn" id="shop">${icon('cart')} Shopping list</button>
+            <button class="btn" id="share-link">${icon('share')} Share</button>
             <div class="menu">
               <button class="btn icon" id="more" aria-label="More options" aria-haspopup="true" aria-expanded="false">${icon('dots')}</button>
               <div class="menu-pop" id="more-pop" hidden>
-                <button data-act="share">${icon('share')} Share or copy recipe</button>
+                <button data-act="share">${icon('copy')} Copy recipe as text</button>
                 <button data-act="print">${icon('printer')} Print</button>
                 <button data-act="copy">${icon('copy')} Make a copy to tweak</button>
                 ${r.original ? `<button data-act="original">${icon('history')} View original version</button>` : ''}
@@ -238,6 +239,7 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
     });
 
     app.querySelector('#shop').onclick = shoppingDialog;
+    app.querySelector('#share-link').onclick = shareDialog;
     app.querySelector('#made').onclick = madeDialog;
     app.querySelectorAll('[data-del-cook]').forEach((b) => {
       b.onclick = async () => {
@@ -304,6 +306,61 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
         navigate('/', { replace: true });
       } catch (e) { toast(e.message, { error: true }); }
     },
+  };
+
+  const shareDialog = async () => {
+    let share;
+    try { ({ share } = await api(`/api/recipes/${id}/share`)); } catch (e) { toast(e.message, { error: true }); return; }
+    const m = modal('<div class="share-dialog"></div>');
+    const box = m.el.querySelector('.share-dialog');
+    const show = () => {
+      box.innerHTML = share ? `
+        <h2>Share “${esc(r.title)}”</h2>
+        <p class="muted">Anyone you send this link to can see this recipe and save a copy to their own recipe box. They can't change yours.</p>
+        <div class="share-link-row">
+          <input id="share-url" type="text" readonly value="${esc(share.url)}" aria-label="Share link">
+        </div>
+        <label class="check-line"><input type="checkbox" id="share-notes" ${share.include_notes ? 'checked' : ''}> Include my notes</label>
+        <div class="actions">
+          <button class="btn danger" type="button" id="share-stop">Stop sharing</button>
+          <button class="btn" type="button" id="share-copy">${icon('copy')} Copy link</button>
+          ${navigator.share ? `<button class="btn primary" type="button" id="share-send">${icon('share')} Send…</button>` : ''}
+          <button class="btn ${navigator.share ? '' : 'primary'}" type="button" data-close>Done</button>
+        </div>` : `
+        <h2>Share “${esc(r.title)}”</h2>
+        <p class="muted">Make a private link to this recipe. Send it by text or email. The person can view the recipe and save a copy to their own recipe box, even if they don't have an account yet.</p>
+        <label class="check-line"><input type="checkbox" id="share-notes"> Include my notes</label>
+        <div class="actions">
+          <button class="btn" type="button" data-close>Cancel</button>
+          <button class="btn primary" type="button" id="share-make">${icon('share')} Create link</button>
+        </div>`;
+      box.querySelector('[data-close]').onclick = m.close;
+      const notesBox = box.querySelector('#share-notes');
+      const save = async (btn) => {
+        btn?.classList.add('loading');
+        try { ({ share } = await api(`/api/recipes/${id}/share`, { method: 'POST', body: { include_notes: notesBox.checked } })); }
+        catch (e) { toast(e.message, { error: true }); }
+        btn?.classList.remove('loading');
+      };
+      box.querySelector('#share-make')?.addEventListener('click', async (e) => { await save(e.currentTarget); show(); });
+      if (!share) return;
+      notesBox.onchange = async () => { await save(); toast(share.include_notes ? 'Your notes are included' : 'Your notes are not included'); };
+      const url = box.querySelector('#share-url');
+      url.onfocus = () => url.select();
+      box.querySelector('#share-copy').onclick = async () => {
+        try { await navigator.clipboard.writeText(share.url); toast('Link copied. Paste it into a text or email.'); }
+        catch { url.focus(); url.select(); toast('Press Ctrl+C (or long-press) to copy the link.'); }
+      };
+      box.querySelector('#share-send')?.addEventListener('click', async () => {
+        try { await navigator.share({ title: r.title, text: `Here's a recipe for ${r.title}:`, url: share.url }); } catch { /* cancelled */ }
+      });
+      box.querySelector('#share-stop').onclick = async () => {
+        if (!(await confirmDialog({ title: 'Stop sharing?', message: 'The link will stop working. Copies people already saved stay in their recipe boxes.', confirm: 'Stop sharing', danger: true }))) return;
+        try { await api(`/api/recipes/${id}/share`, { method: 'DELETE' }); share = null; toast('Sharing stopped'); m.close(); }
+        catch (e) { toast(e.message, { error: true }); }
+      };
+    };
+    show();
   };
 
   const shoppingDialog = () => {

@@ -518,6 +518,109 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
 }
 
 // =====================================================================
+console.log('\nScenario 4: sharing a recipe with family');
+{
+  const dad = await newPage('sharer');
+  const kid = await newPage('receiver', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  let link = '';
+  let dadRecipeUrl = '';
+  await step('dad saves a recipe and makes a share link (with notes)', dad, async () => {
+    await dad.goto(BASE + '/#/signup');
+    await dad.fill('#name', 'Grandpa Joe');
+    await dad.fill('#email', email('grandpa'));
+    await dad.fill('#password', 'sharepass1');
+    await dad.click('button[type=submit]');
+    await dad.getByText('Your recipe box is empty').waitFor();
+    await dad.goto(BASE + '/#/add/link');
+    await dad.fill('#url', LIVE_RECIPE);
+    await dad.click('button[type=submit]');
+    await dad.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 40000 });
+    await dad.click('#save');
+    await dad.waitForURL(/\/recipe\/\d+$/, { timeout: 40000 });
+    dadRecipeUrl = dad.url();
+    await dad.fill('#notes', 'Add a pinch of cinnamon to the batter.');
+    await dad.locator('#note-state', { hasText: 'Saved' }).waitFor({ timeout: 10000 });
+    await dad.locator('#stars button').nth(4).click();
+    await toast(dad, 'Rated 5 stars');
+    await dad.click('#share-link');
+    await dad.locator('#share-make').waitFor();
+    await dad.check('#share-notes');
+    await dad.click('#share-make');
+    link = await dad.locator('#share-url').inputValue();
+    assert.match(link, /#\/s\/[0-9a-f-]{36}$/);
+    await shot(dad, '40-share-dialog', false);
+    await dad.click('.modal [data-close]');
+  });
+  await step('someone without an account opens the link and sees the recipe', kid, async () => {
+    await kid.goto(link.replace(/^.*#/, BASE + '/#'));
+    await kid.getByText('Grandpa Joe shared this recipe with you').waitFor({ timeout: 15000 });
+    await kid.getByRole('heading', { name: /pancake/i }).waitFor();
+    await kid.locator('.ing-list', { hasText: 'flour' }).waitFor();
+    await kid.getByText('Add a pinch of cinnamon').waitFor();
+    // The picture is visible to them.
+    await kid.waitForFunction(() => document.querySelector('.recipe-hero img')?.naturalWidth > 0, null, { timeout: 15000 });
+    assert.equal(await kid.locator('#tabbar').isVisible(), false);
+    await shot(kid, '41-shared-logged-out');
+  });
+  await step('they sign up from the link and save their own copy', kid, async () => {
+    await kid.click('text=Save it: create a free account');
+    await kid.fill('#name', 'Nolan');
+    await kid.fill('#email', email('kid'));
+    await kid.fill('#password', 'kidpass123');
+    await kid.click('button[type=submit]');
+    await kid.locator('#save').waitFor({ timeout: 15000 }); // back on the shared recipe
+    await kid.click('#save');
+    await kid.waitForURL(/\/recipe\/\d+$/, { timeout: 30000 });
+    await toast(kid, 'Saved to your recipe box');
+    assert.match(await kid.inputValue('#notes'), /Notes from Grandpa Joe:\nAdd a pinch of cinnamon/);
+    // Their copy has its own picture and starts unrated.
+    assert.match(await kid.locator('.recipe-hero img').getAttribute('src'), /\/sign\/photos\//);
+    assert.equal(await kid.locator('#stars [aria-checked="true"], #stars .on').count(), 0);
+    // Changing the copy doesn't change Grandpa's recipe.
+    await kid.fill('#notes', 'Mine now.');
+    await kid.locator('#note-state', { hasText: 'Saved' }).waitFor({ timeout: 10000 });
+    await shot(kid, '42-shared-saved');
+  });
+  await step("the receiver can't open the sharer's recipe directly", kid, async () => {
+    const dadId = dadRecipeUrl.split('/').pop();
+    await kid.goto(`${BASE}/#/recipe/${dadId}`);
+    await kid.getByText("We couldn’t find that page").waitFor();
+  });
+  await step('sharer opening their own link sees "Open in my recipes"; notes untouched', dad, async () => {
+    await dad.goto(link.replace(/^.*#/, BASE + '/#'));
+    await dad.getByText('This is how your shared recipe looks to others').waitFor({ timeout: 15000 });
+    await dad.click('text=Open in my recipes');
+    await dad.waitForURL(/\/recipe\/\d+$/);
+    assert.equal(await dad.inputValue('#notes'), 'Add a pinch of cinnamon to the batter.');
+  });
+  await step('stop sharing turns the link off', dad, async () => {
+    await dad.click('#share-link');
+    await dad.click('#share-stop');
+    await dad.click('.modal [data-yes]');
+    await toast(dad, 'Sharing stopped');
+    await kid.goto(link.replace(/^.*#/, BASE + '/#'));
+    await kid.getByText('This share link no longer works').waitFor({ timeout: 15000 });
+    // A made-up link doesn't work either.
+    await kid.goto(`${BASE}/#/s/00000000-0000-4000-8000-000000000000`);
+    await kid.getByText('This share link no longer works').waitFor({ timeout: 15000 });
+  });
+  await step('share links and recipes are not readable without the link', kid, async () => {
+    const KEY = 'sb_publishable_YZeko-X8eAsIEa8NVifgFQ_ggt9rAbr';
+    const H = { apikey: KEY };
+    const shares = await fetch('https://nlaqojnjghyorpvebndb.supabase.co/rest/v1/recipe_shares?select=*', { headers: H });
+    assert.ok(shares.status === 401 || shares.status === 403 || (await shares.json()).length === 0, 'anon cannot list share links');
+    const recipes = await fetch('https://nlaqojnjghyorpvebndb.supabase.co/rest/v1/recipes?select=title', { headers: H });
+    assert.ok(recipes.status === 401 || recipes.status === 403 || (await recipes.json()).length === 0, 'anon cannot list recipes');
+  });
+  await step('clean up both sharing accounts', dad, async () => {
+    await deleteAccount(dad, 'sharepass1');
+    await deleteAccount(kid, 'kidpass123');
+  });
+  await dad.context().close();
+  await kid.context().close();
+}
+
+// =====================================================================
 console.log('\nScenario 3: tablet and edge cases');
 {
   const page = await newPage('tablet', { viewport: { width: 820, height: 1180 } });

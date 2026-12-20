@@ -605,6 +605,72 @@ on('POST', /^\/api\/recipes\/(\d+)\/duplicate$/, async ({ m }) => {
   return { recipe: await hydrate(id) };
 });
 
+// sharing with a private link
+const shareUrl = (token) => `${siteBase()}#/s/${token}`;
+const isToken = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const shareInfo = (row) => (row ? { token: row.token, include_notes: row.include_notes, url: shareUrl(row.token) } : null);
+
+on('GET', /^\/api\/recipes\/(\d+)\/share$/, async ({ m }) => {
+  await requireUid();
+  const r = await rawRecipe(m[1]);
+  const row = check(await sb.from('recipe_shares').select('token, include_notes').eq('recipe_id', r.id).maybeSingle());
+  return { share: shareInfo(row) };
+});
+on('POST', /^\/api\/recipes\/(\d+)\/share$/, async ({ m, body }) => {
+  await requireUid();
+  const r = await rawRecipe(m[1]);
+  const include_notes = Boolean(body?.include_notes);
+  const row = check(await sb.from('recipe_shares')
+    .upsert({ recipe_id: r.id, include_notes }, { onConflict: 'recipe_id' })
+    .select('token, include_notes').single());
+  return { share: shareInfo(row) };
+});
+on('DELETE', /^\/api\/recipes\/(\d+)\/share$/, async ({ m }) => {
+  await requireUid();
+  const r = await rawRecipe(m[1]);
+  check(await sb.from('recipe_shares').delete().eq('recipe_id', r.id));
+  return { share: null };
+});
+
+const LINK_GONE = 'This share link no longer works. The person may have stopped sharing the recipe, or the link was copied incompletely.';
+async function sharedRecipe(token) {
+  // 410 "gone" so the page shows this message instead of the generic not-found text.
+  if (!isToken(token)) throw new HttpError(410, LINK_GONE);
+  const data = check(await sb.rpc('get_shared_recipe', { share_token: token }));
+  if (!data) throw new HttpError(410, LINK_GONE);
+  return data;
+}
+// Works signed in or not.
+on('GET', /^\/api\/shared\/([\w-]+)$/, async ({ m }) => {
+  const s = await sharedRecipe(m[1]);
+  if (isStoragePath(s.image)) {
+    const { data } = await sb.storage.from(BUCKET).createSignedUrl(s.image, SIGN_SECONDS);
+    s.image = data?.signedUrl || null;
+  }
+  return { recipe: s };
+});
+on('POST', /^\/api\/shared\/([\w-]+)\/save$/, async ({ m }) => {
+  const uid = await requireUid();
+  const s = await sharedRecipe(m[1]);
+  let image = null;
+  if (isStoragePath(s.image)) {
+    // Copy the picture into the new owner's own photos.
+    const { data: blob } = await sb.storage.from(BUCKET).download(s.image);
+    if (blob) { try { image = await uploadBlob(uid, blob); } catch { /* save without picture */ } }
+  } else if (/^https?:/.test(s.image || '')) image = s.image;
+  const d = cleanRecipeInput({
+    ...s,
+    source_type: 'share',
+    source_name: s.source_name || `${s.shared_by}'s recipe box`,
+    rating: 0,
+    favorite: false,
+    scans: [],
+  }, uid);
+  if (s.notes) d.notes = `Notes from ${s.shared_by}:\n${s.notes}`;
+  const id = await insertRecipe(uid, d, image, []);
+  return { recipe: await hydrate(id) };
+});
+
 // cook journal
 on('POST', /^\/api\/recipes\/(\d+)\/cooks$/, async ({ m, body }) => {
   await requireUid();

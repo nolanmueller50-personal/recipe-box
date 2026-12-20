@@ -22,7 +22,8 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - Cooking mode: one big step at a time, keeps the screen awake, swipe or tap to move.
 - Shopping list built from recipes, grouped by recipe and easy to share by text.
 - Search by name, ingredient or notes; sort by newest, A–Z, rating or recently cooked.
-- Print-friendly recipe pages, and sharing a recipe as text.
+- **Share a recipe with a private link** (Share button on any recipe). Whoever opens it sees the recipe, even without an account, and can save their own copy with one tap. Your notes are only included if you tick the box, and "Stop sharing" turns the link off.
+- Print-friendly recipe pages, and copying a recipe as text.
 - Accounts with private data: each person only sees their own recipes. Forgot-password emails.
 - Backup download that includes photos.
 
@@ -79,7 +80,7 @@ npm run e2e     # real-browser user scenarios on desktop, phone and tablet sizes
 - `public/`: the whole website (plain JavaScript, no build step). Installable on phones as an app.
   - `js/backend.js`: all data access (Supabase auth, database, storage, functions).
   - `js/lib/text-parse.js`: turns pasted or scanned text into a recipe.
-- `supabase/migrations/`: tables, security rules, the new-user setup (default categories) and the photo bucket.
+- `supabase/migrations/`: tables, security rules, the new-user setup (default categories), the photo bucket, and recipe share links (`get_shared_recipe` only returns the one recipe a link points to).
 - `supabase/functions/import-recipe`: reads recipes from web pages (schema.org data, microdata, recipe-card plugins, headings). It blocks private network addresses and limits size and time.
 - `supabase/functions/delete-account`: deletes a user with all their photos.
 - `supabase/functions/_shared/recipe-utils.js` is copied from `public/js/lib/` by `scripts/sync-shared.js` (run by `npm run deploy`).
