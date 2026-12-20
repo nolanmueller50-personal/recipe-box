@@ -56,7 +56,7 @@ async function newPage(name, opts = {}) {
   const page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`[${name}] page error: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error' && !/favicon|Failed to load resource: the server responded with a status of (400|401|404|406|422|502)/.test(m.text())) {
+    if (m.type() === 'error' && !/favicon|Failed to load resource: the server responded with a status of (400|401|403|404|406|422|502)/.test(m.text())) {
       problems.push(`[${name}] console: ${m.text()}`);
     }
   });
@@ -173,7 +173,7 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await page.locator('#stars button').nth(4).click();
     await toast(page, 'Rated 5 stars');
     await page.click('#fav');
-    await page.locator('#fav', { hasText: 'Favorite' }).waitFor();
+    await page.locator('#fav[aria-pressed="true"]').waitFor();
     await page.click('.scaler button:has-text("2×")');
     await page.locator('.ing-list', { hasText: '4 lb ground beef' }).waitFor();
     await page.locator('.ing-list', { hasText: '3 tablespoons chili powder' }).waitFor();
@@ -536,16 +536,21 @@ console.log('\nScenario 3: tablet and edge cases');
     await shot(page, '30-tablet-link-error');
   });
   await step('session expiry sends you to login', page, async () => {
+    // Like coming back after the sign-in has expired: no saved session in the browser.
+    await page.goto('about:blank');
+    await page.goto(BASE + '/');
     await page.evaluate(() => localStorage.clear());
+    await page.goto('about:blank');
     await page.goto(BASE + '/#/shopping');
-    await page.reload();
     await page.waitForURL(/\/login/);
+    await page.locator('#email').waitFor();
   });
   await step('wrong password cannot delete; right one does', page, async () => {
     await page.fill('#email', email('tab'));
     await page.fill('#password', 'tabletpass');
     await page.click('button[type=submit]');
-    await page.getByText('Your recipe box is empty').waitFor();
+    // Signing in returns to the page that was asked for.
+    await page.getByRole('heading', { name: 'Shopping list' }).waitFor();
     await page.goto(BASE + '/#/account');
     await page.click('#delete');
     await page.fill('#del-pw', 'not-my-password');

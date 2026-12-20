@@ -56,6 +56,9 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
   const persist = () => sessionStorage.setItem(storeKey, JSON.stringify({ ing: [...ingChecked], steps: [...stepDone], factor }));
 
   const draw = () => {
+    // Keep notes that were typed but not saved yet when the page is redrawn.
+    const oldNotes = app.querySelector('#notes');
+    const unsavedNotes = oldNotes && oldNotes.value !== (r.notes || '') ? oldNotes.value : null;
     const base = servingsNumber(r.servings);
     const servingsText = r.servings
       ? (factor !== 1 && base ? `${formatQuantity(base * factor)} <span class="muted">(was ${esc(r.servings)})</span>` : esc(r.servings))
@@ -142,6 +145,11 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
         </section>
       </div>`;
     bind();
+    if (unsavedNotes !== null) {
+      const notes = app.querySelector('#notes');
+      notes.value = unsavedNotes;
+      notes.dispatchEvent(new Event('input')); // schedules the save
+    }
   };
 
   const patch = async (body) => {
@@ -154,8 +162,15 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
     starInput(app.querySelector('#stars'), r.rating, async (v) => {
       try { await patch({ rating: v }); toast(v ? `Rated ${v} star${v > 1 ? 's' : ''}` : 'Rating cleared'); } catch (e) { toast(e.message, { error: true }); }
     });
-    app.querySelector('#fav').onclick = async () => {
-      try { await patch({ favorite: !r.favorite }); draw(); } catch (e) { toast(e.message, { error: true }); }
+    app.querySelector('#fav').onclick = async (e) => {
+      const btn = e.currentTarget;
+      try {
+        await patch({ favorite: !r.favorite });
+        // Update just the button so nothing else on the page (like notes being typed) is redrawn.
+        btn.classList.toggle('on', r.favorite);
+        btn.setAttribute('aria-pressed', r.favorite);
+        btn.innerHTML = `${icon('heart')} ${r.favorite ? 'Favorite' : 'Add to favorites'}`;
+      } catch (ex) { toast(ex.message, { error: true }); }
     };
     app.querySelectorAll('.scaler button').forEach((b) => {
       b.onclick = () => { factor = Number(b.dataset.f); persist(); draw(); };

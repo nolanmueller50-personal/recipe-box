@@ -3,6 +3,7 @@
 // poke at the machine it runs on, limits size and follows redirects manually.
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { Buffer } from 'node:buffer';
 
 const BROWSER_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
