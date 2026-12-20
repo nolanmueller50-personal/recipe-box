@@ -128,6 +128,17 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- Accounts created before this setup ran get their profile and starter categories too.
+insert into public.profiles (id, name)
+select u.id, left(coalesce(u.raw_user_meta_data ->> 'name', ''), 80) from auth.users u
+on conflict (id) do nothing;
+insert into public.categories (user_id, name)
+select u.id, n from auth.users u, unnest(array[
+  'Breakfast', 'Appetizers', 'Soups & Stews', 'Salads', 'Main Dishes',
+  'Sides', 'Breads', 'Desserts', 'Drinks', 'Grilling'
+]) as n
+where not exists (select 1 from public.categories c where c.user_id = u.id);
+
 -- ---------- private photo storage: each user has a folder named after their id ----------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('photos', 'photos', false, 15728640, array['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'])
