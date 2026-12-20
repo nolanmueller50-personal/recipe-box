@@ -1,0 +1,714 @@
+// Data layer on top of Supabase.
+// The screens call `backend(path, options)` with simple REST-style paths
+// (e.g. GET /api/recipes, POST /api/recipes/5/cooks); this file turns those
+// into Supabase database, storage, auth and function calls.
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { parseRecipeText } from './lib/text-parse.js';
+
+export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+});
+
+const BUCKET = 'photos';
+const CONTENT_FIELDS = ['title', 'description', 'servings', 'prep_minutes', 'cook_minutes', 'total_minutes', 'ingredients', 'instructions'];
+const DEFAULT_CATEGORIES = ['Breakfast', 'Appetizers', 'Soups & Stews', 'Salads', 'Main Dishes', 'Sides', 'Breads', 'Desserts', 'Drinks', 'Grilling'];
+
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+const bad = (m) => new HttpError(400, m);
+const notFound = (what = 'Recipe') => new HttpError(404, `${what} not found.`);
+
+// ---------- small helpers ----------
+function str(v, max = 2000) {
+  if (v == null) return '';
+  return String(v).replace(/\u0000/g, '').trim().slice(0, max);
+}
+function strList(v, maxItems = 300, maxLen = 2000) {
+  if (typeof v === 'string') v = v.split('\n');
+  if (!Array.isArray(v)) return [];
+  return v.map((x) => str(x, maxLen)).filter(Boolean).slice(0, maxItems);
+}
+function minutes(v) {
+  if (v === '' || v == null) return null;
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 && n < 100000 ? n : null;
+}
+function intIn(v, lo, hi, dflt) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+}
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function check({ data, error }, friendly) {
+  if (error) {
+    console.warn(error);
+    if (error.code === 'PGRST116') throw notFound();
+    if (error.code === '23505') throw new HttpError(409, 'You already have one with that name.');
+    throw new HttpError(error.status || 500, friendly || 'Something went wrong saving that. Please try again.');
+  }
+  return data;
+}
+
+// ---------- session ----------
+let currentUser = null; // { id, email, name }
+
+async function sessionUser() {
+  const { data } = await sb.auth.getSession();
+  return data.session?.user || null;
+}
+
+async function requireUid() {
+  const u = await sessionUser();
+  if (!u) throw new HttpError(401, 'Please log in.');
+  return u.id;
+}
+
+async function loadMe() {
+  const u = await sessionUser();
+  if (!u) { currentUser = null; return null; }
+  const { data } = await sb.from('profiles').select('name').eq('id', u.id).maybeSingle();
+  currentUser = { id: u.id, email: u.email, name: data?.name || u.user_metadata?.name || '' };
+  return currentUser;
+}
+
+function authMessage(error) {
+  const m = String(error?.message || '');
+  if (/invalid login credentials/i.test(m)) return new HttpError(401, 'Email or password is incorrect.');
+  if (/already registered|already been registered|user already exists/i.test(m)) return new HttpError(409, 'An account with that email already exists. Try logging in.');
+  if (/rate limit|too many/i.test(m) || error?.status === 429) return new HttpError(429, 'Too many tries. Please wait a few minutes and try again.');
+  if (/password/i.test(m) && /(weak|short|at least|characters)/i.test(m)) return bad('Password must be at least 8 characters.');
+  if (/email.*(invalid|valid)/i.test(m)) return bad('Please enter a valid email address.');
+  if (/not confirmed/i.test(m)) return bad('Please confirm your email address first (check your inbox).');
+  if (/same.*password|different from the old/i.test(m)) return bad('Please choose a password different from your current one.');
+  return new HttpError(error?.status || 400, m || 'Something went wrong. Please try again.');
+}
+
+export function siteBase() {
+  return location.origin + location.pathname.replace(/index\.html$/, '');
+}
+
+// ---------- photos ----------
+const signed = new Map(); // path -> { url, until }
+const SIGN_SECONDS = 6 * 3600;
+
+const isStoragePath = (v) => typeof v === 'string' && /^[0-9a-f-]{36}\/[\w.-]+$/i.test(v);
+
+/** Turn a signed photo URL back into its storage path. */
+function toStoragePath(v) {
+  if (isStoragePath(v)) return v;
+  const m = String(v || '').match(/\/storage\/v1\/object\/sign\/photos\/([^?]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+async function signPaths(paths) {
+  const now = Date.now();
+  const need = [...new Set(paths.filter((p) => isStoragePath(p) && !(signed.get(p)?.until > now)))];
+  if (need.length) {
+    const { data } = await sb.storage.from(BUCKET).createSignedUrls(need, SIGN_SECONDS);
+    for (const d of data || []) if (d.signedUrl) signed.set(d.path, { url: d.signedUrl, until: now + (SIGN_SECONDS - 600) * 1000 });
+  }
+}
+const displayUrl = (v) => (isStoragePath(v) ? signed.get(v)?.url || null : v || null);
+
+const IMAGE_TYPES = [
+  ['jpg', 'image/jpeg', (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+  ['png', 'image/png', (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47],
+  ['gif', 'image/gif', (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46],
+  ['webp', 'image/webp', (b) => b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50],
+  ['avif', 'image/avif', (b) => String.fromCharCode(...b.slice(4, 11)) === 'ftypavi'],
+];
+async function sniff(blob) {
+  const b = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+  if (b.length < 12) return null;
+  const t = IMAGE_TYPES.find(([, , test]) => test(b));
+  return t ? { ext: t[0], mime: t[1] } : null;
+}
+
+async function uploadBlob(uid, blob) {
+  const type = await sniff(blob);
+  if (!type) throw bad('That file is not a supported image (use JPG, PNG, WebP or GIF).');
+  if (blob.size > 15 * 1024 * 1024) throw bad('That photo is too large (15 MB max).');
+  const path = `${uid}/${crypto.randomUUID()}.${type.ext}`;
+  check(await sb.storage.from(BUCKET).upload(path, blob, { contentType: type.mime, cacheControl: '31536000' }), "Couldn't upload that photo. Please try again.");
+  return path;
+}
+
+function removePhotos(uid, paths) {
+  const own = paths.filter((p) => isStoragePath(p) && p.startsWith(uid + '/'));
+  if (own.length) sb.storage.from(BUCKET).remove(own).catch(() => {});
+}
+
+/** Save a recipe's picture: keep our own photos, download pictures from recipe websites. */
+async function resolveImage(uid, image) {
+  const v = str(image, 3000);
+  if (!v) return null;
+  const path = toStoragePath(v);
+  if (path) return path.startsWith(uid + '/') ? path : null;
+  if (/^data:image\//.test(v)) {
+    try { return await uploadBlob(uid, await (await fetch(v)).blob()); } catch { return null; }
+  }
+  if (/^https?:\/\//i.test(v)) {
+    try {
+      const { data, error } = await sb.functions.invoke('import-recipe', { body: { image: v } });
+      if (!error && data?.base64) {
+        const bytes = Uint8Array.from(atob(data.base64), (c) => c.charCodeAt(0));
+        return await uploadBlob(uid, new Blob([bytes], { type: data.type }));
+      }
+    } catch { /* keep the link */ }
+    return v;
+  }
+  return null;
+}
+
+// ---------- recipes ----------
+async function categoriesFor() {
+  const rows = check(await sb.from('categories').select('id, name, recipe_categories(count)').order('name'));
+  return rows
+    .map((c) => ({ id: c.id, name: c.name, count: c.recipe_categories?.[0]?.count ?? 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+async function hydrate(id) {
+  const { data, error } = await sb.from('recipes')
+    .select('*, recipe_categories(categories(id, name)), cook_logs(id, cooked_on, rating, note, created_at)')
+    .eq('id', id).maybeSingle();
+  if (error || !data) throw notFound();
+  await signPaths([data.image, ...(data.scans || [])]);
+  const cats = (data.recipe_categories || []).map((x) => x.categories).filter(Boolean)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  const cooks = (data.cook_logs || []).sort((a, b) => (b.cooked_on.localeCompare(a.cooked_on)) || b.id - a.id);
+  const { recipe_categories, cook_logs, ...r } = data;
+  return {
+    ...r,
+    image: displayUrl(r.image),
+    scans: (r.scans || []).map(displayUrl).filter(Boolean),
+    categories: cats,
+    cooks,
+  };
+}
+
+async function rawRecipe(id) {
+  if (!/^\d+$/.test(String(id))) throw notFound();
+  const { data } = await sb.from('recipes').select('*').eq('id', id).maybeSingle();
+  if (!data) throw notFound();
+  return data;
+}
+
+function cleanRecipeInput(body, uid) {
+  const scans = strList(body.scans, 20, 3000).map(toStoragePath).filter((p) => p && p.startsWith(uid + '/'));
+  return {
+    title: str(body.title, 200) || 'Untitled recipe',
+    description: str(body.description, 5000),
+    source_url: /^https?:\/\//i.test(str(body.source_url)) ? str(body.source_url, 2000) : null,
+    source_name: str(body.source_name, 200) || null,
+    source_type: ['url', 'photo', 'text', 'manual', 'backup', 'share'].includes(body.source_type) ? body.source_type : 'manual',
+    servings: str(body.servings, 100),
+    prep_minutes: minutes(body.prep_minutes),
+    cook_minutes: minutes(body.cook_minutes),
+    total_minutes: minutes(body.total_minutes),
+    ingredients: strList(body.ingredients, 300, 500),
+    instructions: strList(body.instructions, 200, 5000),
+    notes: str(body.notes, 20000),
+    rating: intIn(body.rating, 0, 5, 0),
+    favorite: Boolean(body.favorite),
+    scans,
+  };
+}
+
+function snapshot(d) {
+  const o = {};
+  for (const f of CONTENT_FIELDS) o[f] = d[f];
+  return o;
+}
+
+async function setCategories(recipeId, ids) {
+  if (!Array.isArray(ids)) return;
+  check(await sb.from('recipe_categories').delete().eq('recipe_id', recipeId));
+  const own = new Set((await categoriesFor()).map((c) => c.id));
+  const rows = [...new Set(ids.map(Number))].filter((id) => own.has(id)).slice(0, 50).map((category_id) => ({ recipe_id: recipeId, category_id }));
+  if (rows.length) check(await sb.from('recipe_categories').insert(rows));
+}
+
+async function insertRecipe(uid, d, image, categoryIds, original, createdAt) {
+  const row = { ...d, image, original: original || snapshot(d) };
+  if (createdAt) { row.created_at = createdAt; row.updated_at = createdAt; }
+  const { id } = check(await sb.from('recipes').insert(row).select('id').single());
+  await setCategories(id, categoryIds);
+  return id;
+}
+
+async function listRecipes(query) {
+  const rows = check(await sb.from('recipes')
+    .select('id, title, image, rating, favorite, total_minutes, prep_minutes, cook_minutes, source_name, created_at, updated_at, ingredients, description, notes, recipe_categories(category_id), cook_logs(cooked_on)'));
+  const cats = await categoriesFor();
+  const catName = new Map(cats.map((c) => [c.id, c.name]));
+  let list = rows.map((r) => {
+    const dates = (r.cook_logs || []).map((c) => c.cooked_on).sort();
+    return {
+      ...r,
+      category_ids: (r.recipe_categories || []).map((x) => x.category_id),
+      last_cooked: dates[dates.length - 1] || null,
+      cook_count: dates.length,
+    };
+  });
+  const total = list.length;
+  const q = str(query.get('q'), 200).toLowerCase();
+  if (q) {
+    const words = q.split(/\s+/).filter(Boolean).slice(0, 8);
+    list = list.filter((r) => {
+      const hay = [r.title, (r.ingredients || []).join(' '), r.description, r.notes, r.source_name || ''].join('\n').toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+  }
+  const category = query.get('category');
+  if (category === 'none') list = list.filter((r) => !r.category_ids.length);
+  else if (category) list = list.filter((r) => r.category_ids.includes(Number(category)));
+  if (query.get('favorite') === '1') list = list.filter((r) => r.favorite);
+  const az = (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+  const sorts = {
+    newest: (a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id,
+    oldest: (a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id,
+    az,
+    rating: (a, b) => b.rating - a.rating || az(a, b),
+    cooked: (a, b) => (b.last_cooked || '').localeCompare(a.last_cooked || '') || az(a, b),
+    updated: (a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id,
+  };
+  list.sort(sorts[query.get('sort')] || sorts.newest);
+  await signPaths(list.map((r) => r.image));
+  return {
+    total,
+    recipes: list.map((r) => ({
+      id: r.id, title: r.title, image: displayUrl(r.image), rating: r.rating, favorite: r.favorite,
+      total_minutes: r.total_minutes, prep_minutes: r.prep_minutes, cook_minutes: r.cook_minutes,
+      source_name: r.source_name, created_at: r.created_at, last_cooked: r.last_cooked, cook_count: r.cook_count,
+      categories: r.category_ids.map((id) => catName.get(id)).filter(Boolean),
+    })),
+  };
+}
+
+// ---------- shopping ----------
+async function shoppingItems() {
+  const rows = check(await sb.from('shopping_items').select('id, text, checked, recipe_id, recipes(title)').order('checked').order('id'));
+  return rows.map((i) => ({ id: i.id, text: i.text, checked: i.checked, recipe_id: i.recipe_id, recipe_title: i.recipes?.title ?? null }));
+}
+
+// ---------- photo reading (runs in the browser) ----------
+let ocrWorker = null;
+async function ocr(blob, onProgress) {
+  if (!ocrWorker) {
+    const Tesseract = (await import('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.esm.min.js')).default;
+    ocrWorker = await Tesseract.createWorker('eng', 1, {
+      logger: (m) => { if (m.status === 'recognizing text' && onProgress) onProgress(m.progress); },
+    });
+  }
+  const { data } = await ocrWorker.recognize(blob);
+  return { text: data.text || '', confidence: data.confidence ?? 0 };
+}
+
+// ---------- backup ----------
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+export async function exportBackup() {
+  await requireUid();
+  const ids = check(await sb.from('recipes').select('id').order('id')).map((r) => r.id);
+  const recipes = [];
+  const toData = async (path) => {
+    if (!isStoragePath(path)) return path;
+    const { data } = await sb.storage.from(BUCKET).download(path);
+    return data ? blobToDataUrl(data) : null;
+  };
+  for (const id of ids) {
+    const raw = await rawRecipe(id);
+    const full = await hydrate(id);
+    recipes.push({
+      title: raw.title, description: raw.description, image: await toData(raw.image),
+      scans: await Promise.all((raw.scans || []).map(toData)),
+      source_url: raw.source_url, source_name: raw.source_name, source_type: raw.source_type, servings: raw.servings,
+      prep_minutes: raw.prep_minutes, cook_minutes: raw.cook_minutes, total_minutes: raw.total_minutes,
+      ingredients: raw.ingredients, instructions: raw.instructions, notes: raw.notes, rating: raw.rating, favorite: raw.favorite,
+      original: raw.original, categories: full.categories.map((c) => c.name), created_at: raw.created_at,
+      cooks: full.cooks.map((c) => ({ cooked_on: c.cooked_on, rating: c.rating, note: c.note })),
+    });
+  }
+  return {
+    app: 'recipe-box', version: 1, exported_at: new Date().toISOString(),
+    categories: (await categoriesFor()).map((c) => c.name), recipes,
+  };
+}
+
+async function importBackup(uid, data) {
+  if (!data || data.app !== 'recipe-box' || !Array.isArray(data.recipes)) throw bad("That file isn't a Recipe Box backup.");
+  let cats = await categoriesFor();
+  const catId = async (name) => {
+    const n = str(name, 50);
+    if (!n) return null;
+    const ex = cats.find((c) => c.name.toLowerCase() === n.toLowerCase());
+    if (ex) return ex.id;
+    const { data: row } = await sb.from('categories').insert({ name: n }).select('id, name').single();
+    if (row) cats.push({ ...row, count: 0 });
+    return row?.id ?? null;
+  };
+  for (const name of Array.isArray(data.categories) ? data.categories : []) await catId(name);
+  const existing = new Set(check(await sb.from('recipes').select('title, source_url')).map((r) => `${r.title}|${r.source_url || ''}`));
+  const fromData = async (v) => {
+    if (/^data:image\//.test(String(v || ''))) {
+      try { return await uploadBlob(uid, await (await fetch(v)).blob()); } catch { return null; }
+    }
+    return /^https?:\/\//.test(String(v || '')) ? String(v) : null;
+  };
+  let count = 0;
+  for (const raw of data.recipes.slice(0, 5000)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const probe = cleanRecipeInput(raw, uid);
+    if (existing.has(`${probe.title}|${probe.source_url || ''}`)) continue;
+    const scans = [];
+    for (const s of Array.isArray(raw.scans) ? raw.scans : []) {
+      const p = await fromData(s);
+      if (isStoragePath(p)) scans.push(p);
+    }
+    const d = cleanRecipeInput({ ...raw, scans, source_type: raw.source_type || 'backup' }, uid);
+    const image = await fromData(raw.image);
+    const original = raw.original && typeof raw.original === 'object' ? raw.original : null;
+    const created = !Number.isNaN(Date.parse(raw.created_at)) ? new Date(raw.created_at).toISOString() : null;
+    const ids = [];
+    for (const n of Array.isArray(raw.categories) ? raw.categories : []) { const id = await catId(n); if (id) ids.push(id); }
+    const id = await insertRecipe(uid, d, image, ids, original, created);
+    const cooks = (Array.isArray(raw.cooks) ? raw.cooks : []).map((c) => ({
+      recipe_id: id,
+      cooked_on: /^\d{4}-\d{2}-\d{2}$/.test(String(c?.cooked_on)) ? c.cooked_on : today(),
+      rating: intIn(c?.rating, 0, 5, 0),
+      note: str(c?.note, 5000),
+    }));
+    if (cooks.length) check(await sb.from('cook_logs').insert(cooks));
+    existing.add(`${d.title}|${d.source_url || ''}`);
+    count++;
+  }
+  return { imported: count };
+}
+
+async function invokeImport(body) {
+  const { data, error } = await sb.functions.invoke('import-recipe', { body });
+  if (error) {
+    let message = "Couldn't read that page. Please try again.";
+    let status = 502;
+    try {
+      const res = error.context;
+      status = res?.status || status;
+      const j = await res?.json();
+      if (j?.error) message = j.error;
+    } catch { /* keep default */ }
+    throw new HttpError(status, message);
+  }
+  return data;
+}
+
+// ---------- router ----------
+const routes = [];
+const on = (method, pattern, fn) => routes.push({ method, pattern, fn });
+
+on('GET', /^\/api\/config$/, async () => ({ aiEnabled: false, allowSignups: true }));
+on('GET', /^\/api\/me$/, async () => ({ user: await loadMe() }));
+
+on('POST', /^\/api\/auth\/register$/, async ({ body }) => {
+  const name = str(body?.name, 80);
+  const email = str(body?.email, 200).toLowerCase();
+  const password = String(body?.password ?? '');
+  if (!name) throw bad('Please enter your name.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad('Please enter a valid email address.');
+  if (password.length < 8) throw bad('Password must be at least 8 characters.');
+  const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name } } });
+  if (error) throw authMessage(error);
+  // With email confirmation on, Supabase hides whether the address is taken.
+  if (!data.session) {
+    if (data.user && !data.user.identities?.length) throw new HttpError(409, 'An account with that email already exists. Try logging in.');
+    throw new HttpError(202, 'Check your email to confirm your account, then log in.');
+  }
+  return { user: await loadMe() };
+});
+
+on('POST', /^\/api\/auth\/login$/, async ({ body }) => {
+  const { error } = await sb.auth.signInWithPassword({ email: str(body?.email, 200).toLowerCase(), password: String(body?.password ?? '') });
+  if (error) throw authMessage(error);
+  return { user: await loadMe() };
+});
+
+on('POST', /^\/api\/auth\/logout$/, async () => {
+  await sb.auth.signOut({ scope: 'local' });
+  currentUser = null;
+  signed.clear();
+  return { ok: true };
+});
+
+on('POST', /^\/api\/auth\/forgot$/, async ({ body }) => {
+  const email = str(body?.email, 200).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad('Please enter a valid email address.');
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: siteBase() });
+  if (error) throw authMessage(error);
+  return { ok: true };
+});
+
+on('POST', /^\/api\/auth\/reset$/, async ({ body }) => {
+  const password = String(body?.password ?? '');
+  if (password.length < 8) throw bad('Password must be at least 8 characters.');
+  await requireUid();
+  const { error } = await sb.auth.updateUser({ password });
+  if (error) throw authMessage(error);
+  return { user: await loadMe() };
+});
+
+on('PUT', /^\/api\/me$/, async ({ body }) => {
+  const uid = await requireUid();
+  const name = str(body?.name, 80);
+  if (!name) throw bad('Please enter your name.');
+  check(await sb.from('profiles').update({ name }).eq('id', uid));
+  return { user: await loadMe() };
+});
+
+on('PUT', /^\/api\/me\/password$/, async ({ body }) => {
+  await requireUid();
+  const next = String(body?.password ?? '');
+  const { error: wrong } = await sb.auth.signInWithPassword({ email: currentUser?.email || (await loadMe()).email, password: String(body?.current ?? '') });
+  if (wrong) throw bad('Your current password is incorrect.');
+  if (next.length < 8) throw bad('New password must be at least 8 characters.');
+  const { error } = await sb.auth.updateUser({ password: next });
+  if (error) throw authMessage(error);
+  await sb.auth.signOut({ scope: 'others' });
+  return { ok: true };
+});
+
+on('DELETE', /^\/api\/me$/, async ({ body }) => {
+  const me = await loadMe();
+  if (!me) throw new HttpError(401, 'Please log in.');
+  const { error: wrong } = await sb.auth.signInWithPassword({ email: me.email, password: String(body?.password ?? '') });
+  if (wrong) throw bad('Password is incorrect.');
+  const { error } = await sb.functions.invoke('delete-account', { body: {} });
+  if (error) throw new HttpError(500, "Couldn't delete the account. Please try again.");
+  await sb.auth.signOut({ scope: 'local' });
+  currentUser = null;
+  return { ok: true };
+});
+
+on('POST', /^\/api\/uploads$/, async ({ form }) => {
+  const uid = await requireUid();
+  const file = form?.get('image');
+  if (!file) throw bad('No image was uploaded.');
+  const path = await uploadBlob(uid, file);
+  await signPaths([path]);
+  return { path: displayUrl(path) };
+});
+
+// categories
+on('GET', /^\/api\/categories$/, async () => { await requireUid(); return { categories: await categoriesFor() }; });
+on('POST', /^\/api\/categories$/, async ({ body }) => {
+  await requireUid();
+  const name = str(body?.name, 50);
+  if (!name) throw bad('Please enter a category name.');
+  const existing = (await categoriesFor()).find((c) => c.name.toLowerCase() === name.toLowerCase());
+  if (existing) return { category: existing };
+  const row = check(await sb.from('categories').insert({ name }).select('id, name').single());
+  return { category: { ...row, count: 0 } };
+});
+on('PUT', /^\/api\/categories\/(\d+)$/, async ({ m, body }) => {
+  await requireUid();
+  const name = str(body?.name, 50);
+  if (!name) throw bad('Please enter a category name.');
+  const cats = await categoriesFor();
+  if (cats.some((c) => c.name.toLowerCase() === name.toLowerCase() && c.id !== Number(m[1]))) throw new HttpError(409, 'You already have a category with that name.');
+  const rows = check(await sb.from('categories').update({ name }).eq('id', m[1]).select('id'));
+  if (!rows.length) throw notFound('Category');
+  return { ok: true };
+});
+on('DELETE', /^\/api\/categories\/(\d+)$/, async ({ m }) => {
+  await requireUid();
+  const rows = check(await sb.from('categories').delete().eq('id', m[1]).select('id'));
+  if (!rows.length) throw notFound('Category');
+  return { ok: true };
+});
+
+// recipes
+on('GET', /^\/api\/recipes$/, async ({ query }) => { await requireUid(); return listRecipes(query); });
+on('GET', /^\/api\/recipes\/(\w+)$/, async ({ m }) => { await requireUid(); await rawRecipe(m[1]); return { recipe: await hydrate(m[1]) }; });
+on('POST', /^\/api\/recipes$/, async ({ body }) => {
+  const uid = await requireUid();
+  const d = cleanRecipeInput(body || {}, uid);
+  const image = await resolveImage(uid, body?.image);
+  const id = await insertRecipe(uid, d, image, body?.category_ids);
+  return { recipe: await hydrate(id) };
+});
+on('PUT', /^\/api\/recipes\/(\d+)$/, async ({ m, body }) => {
+  const uid = await requireUid();
+  const existing = await rawRecipe(m[1]);
+  const d = cleanRecipeInput({ ...existing, ...body }, uid);
+  delete d.source_type;
+  const image = body && 'image' in body ? await resolveImage(uid, body.image) : existing.image;
+  check(await sb.from('recipes').update({ ...d, image, updated_at: new Date().toISOString() }).eq('id', existing.id));
+  if (body && 'category_ids' in body) await setCategories(existing.id, body.category_ids);
+  if (existing.image && existing.image !== image) removePhotos(uid, [existing.image]);
+  return { recipe: await hydrate(existing.id) };
+});
+on('PATCH', /^\/api\/recipes\/(\d+)$/, async ({ m, body }) => {
+  await requireUid();
+  const r = await rawRecipe(m[1]);
+  const b = body || {};
+  const patch = {};
+  if ('rating' in b) patch.rating = intIn(b.rating, 0, 5, 0);
+  if ('favorite' in b) patch.favorite = Boolean(b.favorite);
+  if ('notes' in b) { patch.notes = str(b.notes, 20000); patch.updated_at = new Date().toISOString(); }
+  if (Object.keys(patch).length) check(await sb.from('recipes').update(patch).eq('id', r.id));
+  if ('category_ids' in b) await setCategories(r.id, b.category_ids);
+  return { recipe: await hydrate(r.id) };
+});
+on('DELETE', /^\/api\/recipes\/(\d+)$/, async ({ m }) => {
+  const uid = await requireUid();
+  const r = await rawRecipe(m[1]);
+  check(await sb.from('recipes').delete().eq('id', r.id));
+  removePhotos(uid, [r.image, ...(r.scans || [])]);
+  return { ok: true };
+});
+on('POST', /^\/api\/recipes\/(\d+)\/restore-original$/, async ({ m }) => {
+  await requireUid();
+  const r = await rawRecipe(m[1]);
+  if (!r.original) throw bad('There is no original version saved for this recipe.');
+  const o = r.original;
+  const patch = { updated_at: new Date().toISOString() };
+  for (const f of CONTENT_FIELDS) patch[f] = o[f] ?? (f === 'ingredients' || f === 'instructions' ? [] : f.endsWith('minutes') ? null : '');
+  if (!patch.title) patch.title = r.title;
+  check(await sb.from('recipes').update(patch).eq('id', r.id));
+  return { recipe: await hydrate(r.id) };
+});
+on('POST', /^\/api\/recipes\/(\d+)\/duplicate$/, async ({ m }) => {
+  const uid = await requireUid();
+  const r = await rawRecipe(m[1]);
+  const full = await hydrate(r.id);
+  let image = null;
+  if (isStoragePath(r.image)) {
+    const to = `${uid}/${crypto.randomUUID()}.${r.image.split('.').pop()}`;
+    const { error } = await sb.storage.from(BUCKET).copy(r.image, to);
+    if (!error) image = to;
+  } else if (/^https?:/.test(r.image || '')) image = r.image;
+  const copy = cleanRecipeInput({ ...r, title: `${r.title} (my version)`, rating: 0, favorite: false, scans: [] }, uid);
+  const id = await insertRecipe(uid, copy, image, full.categories.map((c) => c.id));
+  return { recipe: await hydrate(id) };
+});
+
+// cook journal
+on('POST', /^\/api\/recipes\/(\d+)\/cooks$/, async ({ m, body }) => {
+  await requireUid();
+  const r = await rawRecipe(m[1]);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(str(body?.cooked_on)) ? str(body.cooked_on) : today();
+  check(await sb.from('cook_logs').insert({ recipe_id: r.id, cooked_on: date, rating: intIn(body?.rating, 0, 5, 0), note: str(body?.note, 5000) }));
+  return { recipe: await hydrate(r.id) };
+});
+on('DELETE', /^\/api\/cooks\/(\d+)$/, async ({ m }) => {
+  await requireUid();
+  const rows = check(await sb.from('cook_logs').delete().eq('id', m[1]).select('recipe_id'));
+  if (!rows.length) throw notFound('Entry');
+  return { recipe: await hydrate(rows[0].recipe_id) };
+});
+
+// shopping list
+on('GET', /^\/api\/shopping$/, async () => { await requireUid(); return { items: await shoppingItems() }; });
+on('POST', /^\/api\/shopping$/, async ({ body }) => {
+  await requireUid();
+  const items = strList(body?.items, 300, 500);
+  if (!items.length) throw bad('Nothing to add.');
+  let recipeId = null;
+  if (body?.recipe_id) recipeId = (await rawRecipe(body.recipe_id)).id;
+  check(await sb.from('shopping_items').insert(items.map((text) => ({ text, recipe_id: recipeId }))));
+  return { items: await shoppingItems() };
+});
+on('PATCH', /^\/api\/shopping\/(\d+)$/, async ({ m, body }) => {
+  await requireUid();
+  const patch = {};
+  if ('checked' in (body || {})) patch.checked = Boolean(body.checked);
+  if (str(body?.text, 500)) patch.text = str(body.text, 500);
+  const rows = check(await sb.from('shopping_items').update(patch).eq('id', m[1]).select('id'));
+  if (!rows.length) throw notFound('Item');
+  return { items: await shoppingItems() };
+});
+on('DELETE', /^\/api\/shopping\/(\d+)$/, async ({ m }) => {
+  await requireUid();
+  check(await sb.from('shopping_items').delete().eq('id', m[1]));
+  return { items: await shoppingItems() };
+});
+on('DELETE', /^\/api\/shopping$/, async ({ query }) => {
+  const uid = await requireUid();
+  let q = sb.from('shopping_items').delete().eq('user_id', uid);
+  if (query.get('checked') === '1') q = q.eq('checked', true);
+  check(await q);
+  return { items: await shoppingItems() };
+});
+
+// importing
+on('POST', /^\/api\/import\/url$/, async ({ body }) => {
+  await requireUid();
+  if (!str(body?.url)) throw bad('Please paste a link to a recipe.');
+  return invokeImport({ url: str(body.url, 3000) });
+});
+on('POST', /^\/api\/import\/html$/, async ({ body }) => {
+  await requireUid();
+  return invokeImport({ url: str(body?.url, 3000), html: String(body?.html ?? '') });
+});
+on('POST', /^\/api\/import\/text$/, async ({ body }) => {
+  await requireUid();
+  const text = str(body?.text, 100000);
+  if (!text) throw bad('Please paste the recipe text.');
+  return { draft: { ...parseRecipeText(text), source_type: 'text', method: 'text' } };
+});
+on('POST', /^\/api\/import\/photos$/, async ({ form, onProgress }) => {
+  const uid = await requireUid();
+  const files = form ? form.getAll('images') : [];
+  if (!files.length) throw bad('Please choose at least one photo.');
+  if (files.length > 8) throw bad('Too many photos at once (8 max).');
+  for (const f of files) if (!(await sniff(f))) throw bad('One of those files is not a supported image (use JPG, PNG, WebP or GIF).');
+  const scans = [];
+  for (const f of files) scans.push(await uploadBlob(uid, f));
+  const texts = [];
+  let conf = 0;
+  for (let i = 0; i < files.length; i++) {
+    const r = await ocr(files[i], (p) => onProgress?.((i + p) / files.length));
+    texts.push(r.text);
+    conf += r.confidence;
+  }
+  const ocrText = texts.join('\n\n').trim();
+  const draft = parseRecipeText(ocrText, { ocr: true });
+  const avg = texts.length ? conf / texts.length : 0;
+  let warning;
+  if (!ocrText || ocrText.length < 20) {
+    warning = "We couldn't read any text in that photo. Handwriting and blurry photos are hard to read. The photo is saved with the recipe, so you can type in the details below.";
+  } else if (avg < 60) {
+    warning = 'Parts of this photo were hard to read. Please check the recipe below and fix anything that looks wrong.';
+  } else {
+    warning = 'Please check the recipe below. Photo reading is good but not perfect.';
+  }
+  await signPaths(scans);
+  return { draft: { ...draft, scans: scans.map(displayUrl), source_type: 'photo', method: 'ocr' }, ocr_text: ocrText, warning };
+});
+on('POST', /^\/api\/import\/backup$/, async ({ body }) => importBackup(await requireUid(), body));
+
+/** Entry point used by the screens. */
+export async function backend(path, { method = 'GET', body, form, onProgress } = {}) {
+  const url = new URL(path, 'https://app.local');
+  for (const r of routes) {
+    if (r.method !== method) continue;
+    const m = url.pathname.match(r.pattern);
+    if (m) return r.fn({ m, body, form, query: url.searchParams, onProgress });
+  }
+  throw new HttpError(404, 'Not found.');
+}
+
+export { DEFAULT_CATEGORIES };

@@ -5,7 +5,7 @@
 //   3. Known recipe-card plugins (WP Recipe Maker, Tasty, etc.)
 //   4. Generic "Ingredients" / "Instructions" headings followed by lists
 import * as cheerio from 'cheerio';
-import { parseDuration, normalizeFractions } from '../../public/js/lib/recipe-utils.js';
+import { parseDuration, normalizeFractions } from './recipe-utils.js';
 
 const ENTITY_DECODER = cheerio.load('');
 

@@ -4,22 +4,14 @@
   "description": "Save, scan and organize recipes",
   "scripts": {
     "test": "node --test --test-reporter=spec test/",
-    "start": "node server/index.js",
+    "start": "node scripts/serve.js",
     "e2e": "node e2e/run.js",
-    "reset-password": "node scripts/reset-password.js"
+    "deploy": "node scripts/sync-shared.js && npx supabase db push && npx supabase functions deploy --use-api"
   },
   "license": "UNLICENSED",
   "type": "module",
-  "dependencies": {
-    "@anthropic-ai/sdk": "^1.23.0",
-    "bcryptjs": "^3.0.3",
-    "cheerio": "^1.2.0",
-    "express": "^5.3.0",
-    "multer": "^2.5.0",
-    "tesseract.js": "^7.0.0",
-    "zod": "^4.6.7"
-  },
   "devDependencies": {
+    "cheerio": "^1.2.0",
     "playwright": "^1.66.1"
   },
   "engines": {

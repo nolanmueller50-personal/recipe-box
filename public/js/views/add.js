@@ -2,6 +2,7 @@ import { api, esc, toast, shrinkImage } from '../ui.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
 import { navigate } from '../app.js';
+import { siteBase } from '../backend.js';
 
 // Photos picked on the hub page are handed to the photo page through here.
 let pendingFiles = [];
@@ -10,13 +11,14 @@ export function renderAdd({ app }) {
   document.title = 'Add a recipe · Recipe Box';
   // Opens Recipe Box in a new tab and hands it the page the user is looking at.
   const o = location.origin;
-  const bookmarklet = `javascript:(()=>{const m={type:'recipe-box-page',url:location.href,html:document.documentElement.outerHTML};const w=window.open('${o}/add/page','_blank');if(!w){alert('Please allow pop-ups for this site to save recipes.');return}let n=0;const t=setInterval(()=>{w.postMessage(m,'${o}');if(++n>60)clearInterval(t)},250);addEventListener('message',e=>{if(e.origin==='${o}'&&e.data==='recipe-box-got-it')clearInterval(t)})})()`;
+  const pageUrl = siteBase() + '#/add/page';
+  const bookmarklet = `javascript:(()=>{const m={type:'recipe-box-page',url:location.href,html:document.documentElement.outerHTML};const w=window.open('${pageUrl}','_blank');if(!w){alert('Please allow pop-ups for this site to save recipes.');return}let n=0;const t=setInterval(()=>{w.postMessage(m,'${o}');if(++n>60)clearInterval(t)},250);addEventListener('message',e=>{if(e.origin==='${o}'&&e.data==='recipe-box-got-it')clearInterval(t)})})()`;
   app.className = '';
   app.innerHTML = `
     <div class="page-head"><h1>Add a recipe</h1></div>
     <p class="muted" style="margin-top:-8px">Pick how you found it. You'll get a chance to check and edit everything before it's saved.</p>
     <div class="add-options">
-      <a class="add-option" href="/add/link" data-link>
+      <a class="add-option" href="#/add/link" data-link>
         <span class="oicon">${icon('link')}</span>
         <div><strong>Paste a link</strong><span>From any recipe website. We skip the ads and stories.</span></div>
       </a>
@@ -30,15 +32,15 @@ export function renderAdd({ app }) {
         <div><strong>Choose photos</strong><span>From your photo library or screenshots. Pick several for multi-page recipes.</span></div>
         <input type="file" accept="image/*" multiple data-pick aria-label="Choose photos">
       </label>
-      <a class="add-option" href="/add/text" data-link>
+      <a class="add-option" href="#/add/text" data-link>
         <span class="oicon">${icon('clipboard')}</span>
         <div><strong>Paste text</strong><span>From an email, text message, Facebook post or document.</span></div>
       </a>
-      <a class="add-option" href="/add/manual" data-link>
+      <a class="add-option" href="#/add/manual" data-link>
         <span class="oicon">${icon('pencil')}</span>
         <div><strong>Type it in</strong><span>Start with a blank recipe card.</span></div>
       </a>
-      <a class="add-option" href="/account#backup" data-link>
+      <a class="add-option" href="#/account?section=backup" data-link>
         <span class="oicon">${icon('upload')}</span>
         <div><strong>Restore a backup</strong><span>Bring in recipes from a Recipe Box backup file.</span></div>
       </a>
@@ -49,7 +51,7 @@ export function renderAdd({ app }) {
       <details>
         <summary>${icon('phone', 'style="width:20px;height:20px;vertical-align:-4px"')} Save from your phone's Share button</summary>
         <p>Add Recipe Box to your home screen, then when you're looking at a recipe in Safari, Chrome, Facebook or Pinterest, tap <strong>Share</strong> and choose Recipe Box.</p>
-        <p><strong>iPhone:</strong> open this site in Safari, tap the Share button, then <em>Add to Home Screen</em>. iPhones don't let websites appear in the Share menu, so on iPhone tap <em>Copy</em> on the recipe page instead and use <a href="/add/link" data-link>Paste a link</a>.</p>
+        <p><strong>iPhone:</strong> open this site in Safari, tap the Share button, then <em>Add to Home Screen</em>. iPhones don't let websites appear in the Share menu, so on iPhone tap <em>Copy</em> on the recipe page instead and use <a href="#/add/link" data-link>Paste a link</a>.</p>
         <p><strong>Android:</strong> open this site in Chrome, tap the ⋮ menu, then <em>Add to Home screen</em> (or <em>Install app</em>). Recipe Box will then show up when you tap Share on any recipe.</p>
       </details>
       <details>
@@ -74,7 +76,7 @@ export function renderAddLink({ app, query, isCurrent }) {
   app.className = 'narrow';
   const initial = query.get('url') || '';
   app.innerHTML = `
-    <a class="back-link" href="/add" data-link>${icon('back')} Add a recipe</a>
+    <a class="back-link" href="#/add" data-link>${icon('back')} Add a recipe</a>
     <div class="card" id="box">
       <h1>Paste a recipe link</h1>
       <p class="muted">Copy the web address of any recipe page and paste it below. We'll pull out just the ingredients and instructions.</p>
@@ -131,7 +133,7 @@ function renderAddLinkErrors(app, message, url) {
   const form = app.querySelector('#f');
   form.querySelector('#url').value = url;
   const err = form.querySelector('.error-box');
-  err.innerHTML = `${esc(message)}<div class="row mt"><a class="btn small" href="/add/text" data-link>${icon('clipboard')} Paste text instead</a></div>`;
+  err.innerHTML = `${esc(message)}<div class="row mt"><a class="btn small" href="#/add/text" data-link>${icon('clipboard')} Paste text instead</a></div>`;
   err.hidden = false;
   form.onsubmit = (e) => { e.preventDefault(); navigate('/add/link?auto=1&url=' + encodeURIComponent(form.querySelector('#url').value), { replace: true }); };
   form.querySelector('#paste')?.addEventListener('click', async () => {
@@ -152,7 +154,7 @@ export function renderAddPhoto({ app, isCurrent }) {
   };
 
   app.innerHTML = `
-    <a class="back-link" href="/add" data-link>${icon('back')} Add a recipe</a>
+    <a class="back-link" href="#/add" data-link>${icon('back')} Add a recipe</a>
     <div class="card" id="box"></div>`;
   const box = app.querySelector('#box');
 
@@ -194,11 +196,15 @@ export function renderAddPhoto({ app, isCurrent }) {
       const blobs = [];
       for (const f of files) blobs.push(await shrinkImage(f, 2200, 0.88));
       if (!isCurrent()) return;
-      stage.textContent = read ? 'Uploading and reading the text…' : 'Uploading…';
+      stage.textContent = read ? 'Uploading and getting the reader ready…' : 'Uploading…';
       if (read) {
         const form = new FormData();
         blobs.forEach((b, i) => form.append('images', b, `page-${i + 1}.jpg`));
-        const res = await api('/api/import/photos', { method: 'POST', form });
+        const res = await api('/api/import/photos', {
+          method: 'POST',
+          form,
+          onProgress: (p) => { if (isCurrent()) stage.textContent = `Reading the text… ${Math.round(p * 100)}%`; },
+        });
         if (!isCurrent()) return;
         state.draft = { ...res.draft, ocr_text: res.ocr_text, warning: res.warning };
       } else {
@@ -229,7 +235,7 @@ export function renderAddText({ app, query, isCurrent }) {
   document.title = 'Paste text · Recipe Box';
   app.className = 'narrow';
   app.innerHTML = `
-    <a class="back-link" href="/add" data-link>${icon('back')} Add a recipe</a>
+    <a class="back-link" href="#/add" data-link>${icon('back')} Add a recipe</a>
     <form class="card" id="f">
       <h1>Paste recipe text</h1>
       <p class="muted">Copy the recipe from anywhere (an email, a text, a Facebook post, a Word document) and paste it here. We'll sort out the title, ingredients and steps.</p>
@@ -272,7 +278,7 @@ export function renderAddPage({ app, isCurrent }) {
   let handled = false;
   const fail = (msg) => {
     box.innerHTML = `<h1>Couldn't save that page</h1><div class="error-box">${esc(msg)}</div>
-      <div class="row"><a class="btn primary" href="/add/text" data-link>${icon('clipboard')} Paste text instead</a><a class="btn" href="/add" data-link>Other ways to add</a></div>`;
+      <div class="row"><a class="btn primary" href="#/add/text" data-link>${icon('clipboard')} Paste text instead</a><a class="btn" href="#/add" data-link>Other ways to add</a></div>`;
   };
   const onMessage = async (e) => {
     const d = e.data;

@@ -1,7 +1,8 @@
-import { api, toast } from './ui.js';
+import { api, toast, esc } from './ui.js';
+import { sb } from './backend.js';
 import { icon } from './icons.js';
 import { state } from './state.js';
-import { renderLogin, renderSignup } from './views/auth.js';
+import { renderLogin, renderSignup, renderForgot, renderResetPassword } from './views/auth.js';
 import { renderLibrary } from './views/library.js';
 import { renderAdd, renderAddLink, renderAddPhoto, renderAddText, renderAddPage, renderShare } from './views/add.js';
 import { renderEditor } from './views/editor.js';
@@ -15,6 +16,8 @@ const app = document.getElementById('app');
 const routes = [
   { path: /^\/login$/, view: renderLogin, public: true },
   { path: /^\/signup$/, view: renderSignup, public: true },
+  { path: /^\/forgot$/, view: renderForgot, public: true },
+  { path: /^\/reset-password$/, view: renderResetPassword },
   { path: /^\/$/, view: renderLibrary, nav: 'recipes' },
   { path: /^\/add$/, view: renderAdd, nav: 'add' },
   { path: /^\/add\/link$/, view: renderAddLink, nav: 'add' },
@@ -33,10 +36,10 @@ const routes = [
 ];
 
 const NAV = [
-  { key: 'recipes', href: '/', label: 'Recipes', icon: 'book' },
-  { key: 'add', href: '/add', label: 'Add recipe', short: 'Add', icon: 'plus' },
-  { key: 'shopping', href: '/shopping', label: 'Shopping list', short: 'Shopping', icon: 'cart' },
-  { key: 'account', href: '/account', label: 'Account', icon: 'user' },
+  { key: 'recipes', href: '#/', label: 'Recipes', icon: 'book' },
+  { key: 'add', href: '#/add', label: 'Add recipe', short: 'Add', icon: 'plus' },
+  { key: 'shopping', href: '#/shopping', label: 'Shopping list', short: 'Shopping', icon: 'cart' },
+  { key: 'account', href: '#/account', label: 'Account', icon: 'user' },
 ];
 
 function renderNav(active) {
@@ -54,34 +57,50 @@ function renderNav(active) {
 
 let renderToken = 0;
 
+// Pages live after the "#" (e.g. .../recipe-box/#/recipe/5) so the site works
+// on simple static hosting like GitHub Pages.
+const routeOf = () => {
+  const h = location.hash.startsWith('#/') ? location.hash.slice(1) : '/';
+  return new URL(h, 'https://app.local');
+};
+const setRoute = (url, replace) => {
+  const full = location.pathname + '#' + url;
+  if (replace) history.replaceState({}, '', full);
+  else history.pushState({}, '', full);
+};
+
 export async function navigate(url, { replace = false, force = false } = {}) {
+  if (url.startsWith('#')) url = url.slice(1);
   if (!force && state.leaveGuard && !(await state.leaveGuard())) return;
   state.leaveGuard = null;
-  if (replace) history.replaceState({}, '', url);
-  else history.pushState({}, '', url);
+  setRoute(url, replace);
   await render();
   window.scrollTo(0, 0);
 }
 window.navigate = navigate;
 
-let currentUrl = location.pathname + location.search;
+let currentUrl = '/';
 
 async function render() {
   const token = ++renderToken;
-  const url = new URL(location.href);
+  const url = routeOf();
   currentUrl = url.pathname + url.search;
   const route = routes.find((r) => r.path.test(url.pathname));
   if (!route) {
-    history.replaceState({}, '', '/');
+    setRoute('/', true);
+    return render();
+  }
+  if (state.recovery && url.pathname !== '/reset-password') {
+    setRoute('/reset-password', true);
     return render();
   }
   if (!route.public && !state.user) {
     const next = url.pathname + url.search;
-    history.replaceState({}, '', next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`);
+    setRoute(next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`, true);
     return render();
   }
   if (route.public && state.user) {
-    history.replaceState({}, '', '/');
+    setRoute('/', true);
     return render();
   }
   const m = url.pathname.match(route.path);
@@ -95,7 +114,7 @@ async function render() {
     if (token !== renderToken) return;
     if (e.status === 401) return;
     if (!e.status) console.error(e);
-    app.innerHTML = `<div class="empty"><h2>Something went wrong</h2><p>${e.status === 404 ? 'We couldn\u2019t find that page. It may have been deleted.' : 'Please try again.'}</p><a class="btn primary" href="/" data-link>Back to my recipes</a></div>`;
+    app.innerHTML = `<div class="empty"><h2>Something went wrong</h2><p>${e.status === 404 ? 'We couldn\u2019t find that page. It may have been deleted.' : esc(e.message || 'Please try again.')}</p><a class="btn primary" href="#/" data-link>Back to my recipes</a></div>`;
   }
 }
 
@@ -109,12 +128,12 @@ document.addEventListener('click', (e) => {
 
 window.addEventListener('popstate', async () => {
   if (state.leaveGuard) {
-    const target = location.pathname + location.search;
+    const target = routeOf();
     // Put the page back while we ask, so the address bar matches what's shown.
-    history.pushState({}, '', currentUrl);
+    setRoute(currentUrl, false);
     if (!(await state.leaveGuard())) return;
     state.leaveGuard = null;
-    history.replaceState({}, '', target);
+    setRoute(target.pathname + target.search, true);
   }
   render();
 });
@@ -136,18 +155,37 @@ export function setUser(user) {
   state.categories = null;
 }
 
+// Arriving from a password reset email.
+const startHash = location.hash;
+if (/type=recovery/.test(startHash)) state.recovery = true;
+sb.auth.onAuthStateChange((event) => {
+  if (event === 'PASSWORD_RECOVERY') state.recovery = true;
+});
+
 async function start() {
+  // The phone's Share menu opens ".../?url=...": hand it to the share page.
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('url') || qs.has('text')) {
+    history.replaceState({}, '', location.pathname + '#/share?' + qs.toString());
+  }
   try {
     const [{ user }, config] = await Promise.all([api('/api/me'), api('/api/config')]);
     state.user = user;
     state.config = config;
   } catch (e) {
-    app.innerHTML = `<div class="empty"><h2>Can't connect</h2><p>${e.message}</p><button class="btn primary" onclick="location.reload()">Try again</button></div>`;
+    app.innerHTML = `<div class="empty"><h2>Can't connect</h2><p>${esc(e.message)}</p><button class="btn primary" onclick="location.reload()">Try again</button></div>`;
     return;
+  }
+  // Clean leftovers of the email link out of the address bar.
+  if (/access_token=|error=|type=recovery/.test(location.hash)) history.replaceState({}, '', location.pathname + '#/');
+  const linkError = new URLSearchParams(startHash.replace(/^#/, '')).get('error_description');
+  if (linkError && !state.recovery) {
+    toast(/expired|invalid/i.test(linkError) ? 'That reset link has expired or was already used. Please ask for a new one.' : linkError, { error: true });
+    setRoute('/forgot', true);
   }
   render();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 }
 

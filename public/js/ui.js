@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { backend, HttpError } from './backend.js';
 
 export function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -12,27 +13,17 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, { method = 'GET', body, form } = {}) {
-  const headers = { 'X-Requested-With': 'fetch' };
-  let payload;
-  if (form) payload = form;
-  else if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    payload = JSON.stringify(body);
-  }
-  let res;
+export async function api(path, { method = 'GET', body, form, onProgress } = {}) {
   try {
-    res = await fetch(path, { method, headers, body: payload, credentials: 'same-origin' });
-  } catch {
-    throw new ApiError("Can't reach the server. Check your internet connection and try again.", 0);
+    return await backend(path, { method, body, form, onProgress });
+  } catch (e) {
+    const status = e.status || 0;
+    if (status === 401 && !path.startsWith('/api/auth')) window.dispatchEvent(new CustomEvent('auth-expired'));
+    if (e instanceof HttpError) throw new ApiError(e.message, status);
+    console.error(e);
+    const offline = !navigator.onLine || /fetch|network/i.test(String(e?.message));
+    throw new ApiError(offline ? "Can't reach the internet. Check your connection and try again." : 'Something went wrong. Please try again.', status);
   }
-  let data = null;
-  try { data = await res.json(); } catch { /* not json */ }
-  if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/api/auth')) window.dispatchEvent(new CustomEvent('auth-expired'));
-    throw new ApiError(data?.error || `Something went wrong (${res.status}).`, res.status);
-  }
-  return data;
 }
 
 // ---------- toasts ----------

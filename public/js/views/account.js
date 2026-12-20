@@ -1,9 +1,10 @@
-import { api, esc, toast, confirmDialog, modal } from '../ui.js';
+import { api, esc, toast, modal, todayIso } from '../ui.js';
+import { exportBackup } from '../backend.js';
 import { icon } from '../icons.js';
 import { state, invalidateCategories } from '../state.js';
 import { navigate, setUser } from '../app.js';
 
-export function renderAccount({ app }) {
+export function renderAccount({ app, query }) {
   document.title = 'Account · Recipe Box';
   app.className = 'narrow';
   const u = state.user;
@@ -29,7 +30,7 @@ export function renderAccount({ app }) {
       <h2>Backup</h2>
       <p class="muted">Download a copy of all your recipes, photos, notes and ratings. Keep it somewhere safe, or use it to move your recipes to another Recipe Box.</p>
       <div class="row">
-        <a class="btn" href="/api/export" download>${icon('download')} Download backup</a>
+        <button class="btn" id="export" type="button">${icon('download')} Download backup</button>
         <label class="btn" style="position:relative">${icon('upload')} Restore from backup
           <input type="file" accept=".json,application/json" id="restore" style="position:absolute;inset:0;opacity:0;cursor:pointer"></label>
       </div>
@@ -128,5 +129,24 @@ export function renderAccount({ app }) {
       }
     };
   };
-  if (location.hash === '#backup') setTimeout(() => app.querySelector('#backup').scrollIntoView({ behavior: 'smooth' }), 50);
+  app.querySelector('#export').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.classList.add('loading');
+    try {
+      const data = await exportBackup();
+      const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `recipe-box-backup-${todayIso()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    } catch (ex) {
+      toast(ex.message || 'Could not make the backup. Please try again.', { error: true });
+    } finally {
+      btn.classList.remove('loading');
+    }
+  };
+  if (query.get('section') === 'backup') setTimeout(() => app.querySelector('#backup').scrollIntoView({ behavior: 'smooth' }), 50);
 }

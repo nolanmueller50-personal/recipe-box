@@ -15,13 +15,13 @@ export async function renderCategories({ app, isCurrent }) {
 
   const draw = () => {
     app.innerHTML = `
-      <a class="back-link" href="/" data-link>${icon('back')} All recipes</a>
+      <a class="back-link" href="#/" data-link>${icon('back')} All recipes</a>
       <div class="card">
         <div class="page-head"><h1>Categories</h1><span class="spacer"></span><button class="btn primary small" id="add">${icon('plus')} New category</button></div>
         <p class="muted">Group your recipes however you like. A recipe can be in more than one category. To put a recipe in a category, open the recipe and tap <strong>Edit</strong>.</p>
         ${categories.length ? `<ul class="cat-list">${categories.map((c) => `
           <li>
-            <span class="name"><a href="/?category=${c.id}" data-link>${esc(c.name)}</a></span>
+            <span class="name"><a href="#/?category=${c.id}" data-link>${esc(c.name)}</a></span>
             <span class="n">${c.count} recipe${c.count === 1 ? '' : 's'}</span>
             <button class="btn small ghost" data-rename="${c.id}" aria-label="Rename ${esc(c.name)}">${icon('pencil')}</button>
             <button class="btn small ghost" data-del="${c.id}" aria-label="Delete ${esc(c.name)}">${icon('trash')}</button>

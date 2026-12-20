@@ -71,11 +71,11 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
 
     app.className = '';
     app.innerHTML = `
-      <a class="back-link no-print" href="/" data-link>${icon('back')} All recipes</a>
+      <a class="back-link no-print" href="#/" data-link>${icon('back')} All recipes</a>
       <div class="recipe-top">
         <div class="recipe-hero">${recipeImage(r)}</div>
         <div class="recipe-info">
-          ${r.categories.length ? `<div class="cats">${r.categories.map((c) => `<a class="tag" href="/?category=${c.id}" data-link>${esc(c.name)}</a>`).join('')}</div>` : ''}
+          ${r.categories.length ? `<div class="cats">${r.categories.map((c) => `<a class="tag" href="#/?category=${c.id}" data-link>${esc(c.name)}</a>`).join('')}</div>` : ''}
           <h1>${esc(r.title)}</h1>
           ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ''}
           <div class="rating-row">
@@ -84,8 +84,8 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
           </div>
           ${facts.length ? `<div class="facts">${facts.map(([k, v]) => `<div class="fact"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('')}</div>` : ''}
           <div class="action-row">
-            <a class="btn primary" href="/recipe/${id}/cook" data-link>${icon('chef')} Start cooking</a>
-            <a class="btn" href="/recipe/${id}/edit" data-link>${icon('pencil')} Edit</a>
+            <a class="btn primary" href="#/recipe/${id}/cook" data-link>${icon('chef')} Start cooking</a>
+            <a class="btn" href="#/recipe/${id}/edit" data-link>${icon('pencil')} Edit</a>
             <button class="btn" id="shop">${icon('cart')} Shopping list</button>
             <div class="menu">
               <button class="btn icon" id="more" aria-label="More options" aria-haspopup="true" aria-expanded="false">${icon('dots')}</button>
@@ -111,7 +111,7 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
             <h2>Ingredients</h2>
             ${r.ingredients.length ? `<div class="scaler" role="group" aria-label="Scale recipe">${FACTORS.map((f) => `<button type="button" data-f="${f}" class="${f === factor ? 'on' : ''}" aria-pressed="${f === factor}">${factorLabel(f)}</button>`).join('')}</div>` : ''}
           </div>
-          ${r.ingredients.length ? `<ul class="ing-list">${listHtml(r.ingredients, 'ing', factor, ingChecked)}</ul>` : '<p class="muted">No ingredients yet. <a href="/recipe/' + id + '/edit" data-link>Add some</a>.</p>'}
+          ${r.ingredients.length ? `<ul class="ing-list">${listHtml(r.ingredients, 'ing', factor, ingChecked)}</ul>` : '<p class="muted">No ingredients yet. <a href="#/recipe/' + id + '/edit" data-link>Add some</a>.</p>'}
         </section>
         <section>
           <div class="section-title"><h2>Instructions</h2>${r.instructions.length ? '<span class="hint no-print">Tap a step to mark it done</span>' : ''}</div>

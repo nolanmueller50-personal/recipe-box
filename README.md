@@ -6,7 +6,7 @@ A personal recipe website. Save recipes from any website without the ads and lif
 
 **Add recipes in many ways**
 - **Paste a link.** Pulls just the ingredients, steps, times, servings and photo from a recipe website.
-- **Take a photo, or choose photos from your library.** Reads printed recipes (multi-page is fine). The photo is saved with the recipe so you can always look at the original.
+- **Take a photo, or choose photos from your library.** Reads printed recipes (multi-page is fine; works best on clear, printed text). The photo is saved with the recipe so you can always look at the original.
 - **Save a photo only.** For handwritten cards: keep the picture and type in the name.
 - **Paste text.** From an email, text, Facebook post, or a whole copied web page (it skips the story, comments and nutrition facts).
 - **Type it in.**
@@ -23,58 +23,66 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - Shopping list built from recipes, grouped by recipe and easy to share by text.
 - Search by name, ingredient or notes; sort by newest, A–Z, rating or recently cooked.
 - Print-friendly recipe pages, and sharing a recipe as text.
-- Accounts with private data: each person only sees their own recipes.
+- Accounts with private data: each person only sees their own recipes. Forgot-password emails.
 - Backup download that includes photos.
 
-## Running it
+## Where it runs (free)
 
-Needs [Node.js](https://nodejs.org) 22.13 or newer.
+- **Website:** GitHub Pages, at https://nolanmueller50-personal.github.io/recipe-box/. Every push to `main` runs the tests and then publishes the `public/` folder (`.github/workflows/pages.yml`).
+- **Accounts, recipes and photos:** a free [Supabase](https://supabase.com) project (`nlaqojnjghyorpvebndb`).
+  - Postgres with row-level security, so each person can only see their own data.
+  - Photos are kept in a private storage bucket.
+  - Email password reset is built in.
+- **Link importing:** a Supabase Edge Function (`supabase/functions/import-recipe`) fetches the recipe page and keeps only the recipe.
+- **Reading photos:** text recognition (Tesseract) runs in the browser, so it costs nothing.
+
+### Free-plan limits to know about
+- A free Supabase project **pauses after about a week with no visits**. If the site stops working, sign in at supabase.com and click "Restore project" (nothing is lost).
+- Free storage: 500 MB database and 1 GB photos, which is thousands of recipes. Photos are shrunk before upload.
+- The built-in email sender only sends a few emails per hour, which is fine for password resets.
+- Back up now and then: Account → Download backup (includes photos).
+
+## Setting it up / deploying changes
+
+Needs [Node.js](https://nodejs.org) 22 or newer.
 
 ```
 npm install
-npm start
+npx supabase login                                     # once
+npx supabase link --project-ref nlaqojnjghyorpvebndb   # once (asks for the database password)
+npm run deploy        # database tables, security rules and edge functions
+npx supabase config push                               # sign-in settings (site URL, password length)
+git push              # publishes the website
 ```
 
-Then open http://localhost:3000.
+To try the website locally: `npm start`, then open http://localhost:5173. It uses the real Supabase project.
 
-### Settings (environment variables)
+The Supabase URL and the publishable key are in `public/js/config.js`. The publishable key is meant to be public; the security rules in `supabase/migrations/` protect the data.
 
-| Setting | What it does |
-|---|---|
-| `PORT` | Port to listen on (default 3000). |
-| `DATA_DIR` | Where the database and photos are stored (default `./data`). **Back this folder up.** |
-| `ANTHROPIC_API_KEY` | Optional. Turns on Claude for reading photos (much better, and works with handwriting) and for pages and text the built-in reader can't understand. Without it, the free built-in text recognition is used. |
-| `CLAUDE_MODEL` | Optional. Claude model to use (default `claude-opus-5-5`). |
-| `ALLOW_SIGNUPS` | Set to `false` to stop new accounts from being created once your family has signed up. |
-| `NODE_ENV=production` / `COOKIE_SECURE=true` | Use secure cookies (set this when the site is served over https). |
-| `TRUST_PROXY` | Set to `true` when running behind a hosting provider's proxy (Render, Railway, Fly, etc.). |
+### Stopping new sign-ups
+Once the family has accounts: Supabase dashboard → Authentication → Sign In / Providers → turn off "Allow new users to sign up".
 
 ### Forgot password
-
-There's no email service, so passwords are reset from the server:
-
-```
-npm run reset-password -- dad@example.com "new password here"
-```
+Use "Forgot password?" on the sign-in page. An email arrives with a link that opens the site and asks for a new password.
 
 ## Tests
 
 ```
-npm test        # parsers and API (43 tests)
-npm run e2e     # real-browser user scenarios on desktop, phone and tablet sizes (34 steps)
+npm test        # recipe parsers (web pages, pasted text, scanned text)
+npm run e2e     # real-browser user scenarios on desktop, phone and tablet sizes
 ```
 
-`npm run e2e` needs the test browser once: `npx playwright install chromium`. Screenshots are saved to `e2e/screenshots/`.
+`npm run e2e` runs against the real Supabase project. It creates test accounts and deletes them at the end. It needs the test browser once: `npx playwright install chromium`. Screenshots are saved to `e2e/screenshots/`.
 
 ## How it's built
 
-- `server/`: Express app with Node's built-in SQLite. No database server to install.
-  - `import/html.js`: reads recipes from web pages (schema.org data, microdata, recipe-card plugins, headings).
-  - `import/text.js`: turns pasted or scanned text into a recipe.
-  - `import/ocr.js`: free text recognition (Tesseract).
-  - `import/ai.js`: optional Claude reader.
-  - `import/fetch.js`: safe link fetching (blocks private network addresses, size and time limits).
-- `public/`: the website (plain JavaScript, no build step). Installable on phones as an app.
+- `public/`: the whole website (plain JavaScript, no build step). Installable on phones as an app.
+  - `js/backend.js`: all data access (Supabase auth, database, storage, functions).
+  - `js/lib/text-parse.js`: turns pasted or scanned text into a recipe.
+- `supabase/migrations/`: tables, security rules, the new-user setup (default categories) and the photo bucket.
+- `supabase/functions/import-recipe`: reads recipes from web pages (schema.org data, microdata, recipe-card plugins, headings). It blocks private network addresses and limits size and time.
+- `supabase/functions/delete-account`: deletes a user with all their photos.
+- `supabase/functions/_shared/recipe-utils.js` is copied from `public/js/lib/` by `scripts/sync-shared.js` (run by `npm run deploy`).
 
 ### Notes on link importing
 Some big recipe sites (for example Allrecipes, Serious Eats, NYT Cooking) refuse requests that don't come from a person's browser, so "Paste a link" can't read them. For those, use the bookmark button on a computer, or copy the recipe text and use "Paste text".

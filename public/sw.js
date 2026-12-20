@@ -1,7 +1,7 @@
 // Minimal service worker: lets the site be installed as an app and keeps the
-// app shell available when the connection drops. Recipe data always comes
-// fresh from the server.
-const CACHE = 'recipe-box-v1';
+// app's own files available when the connection drops. Recipe data and photos
+// always come fresh from Supabase.
+const CACHE = 'recipe-box-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
@@ -15,17 +15,18 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
-  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/images/')) return;
-  // Network first, fall back to cache.
+  if (req.method !== 'GET' || url.origin !== location.origin) return;
+  const key = req.mode === 'navigate' ? self.registration.scope : req;
+  // Network first, fall back to the saved copy.
   event.respondWith(
     fetch(req)
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req.mode === 'navigate' ? '/' : req, copy));
+          caches.open(CACHE).then((c) => c.put(key, copy));
         }
         return res;
       })
-      .catch(() => caches.match(req.mode === 'navigate' ? '/' : req)),
+      .catch(() => caches.match(key)),
   );
 });

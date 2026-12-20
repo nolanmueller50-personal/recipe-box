@@ -42,7 +42,7 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
 
   app.className = 'narrow';
   app.innerHTML = `
-    ${editingId ? `<a class="back-link" href="/recipe/${editingId}" data-link>${icon('back')} Back to recipe</a>` : ''}
+    ${editingId ? `<a class="back-link" href="#/recipe/${editingId}" data-link>${icon('back')} Back to recipe</a>` : ''}
     <form class="card" id="f" novalidate>
       <h1>${editingId ? 'Edit recipe' : fresh ? 'New recipe' : 'Check your recipe'}</h1>
       ${!editingId && !fresh ? '<p class="muted">Here is what we found. Fix anything that looks off, then save it to your recipe box.</p>' : ''}

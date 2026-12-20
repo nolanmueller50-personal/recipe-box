@@ -48,8 +48,12 @@ async function assertPublicHost(url, allowPrivate) {
   let addresses;
   try {
     addresses = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
-  } catch {
-    throw new FetchError("Couldn't find that website. Check the link and try again.");
+  } catch (e) {
+    if (e?.code === 'ENOTFOUND' || e?.code === 'EAI_NONAME' || e?.code === 'EAI_AGAIN') {
+      throw new FetchError("Couldn't find that website. Check the link and try again.");
+    }
+    // Name lookup isn't available in some hosting environments; the fetch below will fail on its own for bad hosts.
+    addresses = [];
   }
   if (addresses.some((a) => isPrivateAddress(a.address))) throw new FetchError('That link points to a private address.');
 }

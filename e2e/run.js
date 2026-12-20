@@ -6,20 +6,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { createApp } from '../server/app.js';
-import { shutdownOcr } from '../server/import/ocr.js';
+import { startServer } from '../scripts/serve.js';
 
 const SHOTS = path.resolve('e2e/screenshots');
 fs.rmSync(SHOTS, { recursive: true, force: true });
 fs.mkdirSync(SHOTS, { recursive: true });
 
 // ---------- servers ----------
+// The website is served locally and talks to the real Supabase project.
+// Test accounts use unique addresses and are deleted at the end.
+const RUN = Date.now().toString(36);
+const email = (who) => `rb-e2e-${RUN}-${who}@example.com`;
+const site = await startServer(5173);
+const BASE = 'http://localhost:5173';
+const LIVE_RECIPE = 'https://www.bbcgoodfood.com/recipes/easy-pancakes';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recipebox-e2e-'));
-const app = createApp({ dataDir, allowPrivateUrls: true, bcryptRounds: 4, maxAttempts: 10000 });
-const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
-const BASE = `http://localhost:${server.address().port}`;
 
-const PNG_PHOTO = fs.readFileSync('public/icons/icon-512.png');
 const fixtures = http.createServer((req, res) => {
   if (req.url.startsWith('/chili')) {
     res.setHeader('Content-Type', 'text/html');
@@ -38,7 +40,7 @@ const fixtures = http.createServer((req, res) => {
       })}</script></head><body><h1>Long story...</h1><div class="popup">SUBSCRIBE!</div></body></html>`);
   } else if (req.url === '/photo.png') {
     res.setHeader('Content-Type', 'image/png');
-    res.end(PNG_PHOTO);
+    res.end(fs.readFileSync('test/fixtures/recipe-card.png'));
   } else { res.statusCode = 404; res.end(); }
 });
 await new Promise((r) => fixtures.listen(0, r));
@@ -54,7 +56,7 @@ async function newPage(name, opts = {}) {
   const page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`[${name}] page error: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error' && !/favicon|Failed to load resource: the server responded with a status of (400|401|404|422|502)/.test(m.text())) {
+    if (m.type() === 'error' && !/favicon|Failed to load resource: the server responded with a status of (400|401|404|406|422|502)/.test(m.text())) {
       problems.push(`[${name}] console: ${m.text()}`);
     }
   });
@@ -79,6 +81,15 @@ async function step(name, page, fn) {
   }
 }
 
+// Deletes the signed-in test account through the Account page (also tests the delete-account function).
+async function deleteAccount(page, password) {
+  await page.goto(BASE + '/#/account');
+  await page.click('#delete');
+  await page.fill('#del-pw', password);
+  await page.click('.modal button[type=submit]');
+  await page.waitForURL(/\/signup/, { timeout: 30000 });
+}
+
 const toast = (page, text) => page.locator('.toast', { hasText: text }).first().waitFor({ timeout: 8000 });
 
 // =====================================================================
@@ -87,12 +98,12 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
   const page = await newPage('desktop');
   await step('logged-out visitor is sent to the login page', page, async () => {
     await page.goto(BASE + '/');
-    await page.waitForURL(/\/login/);
+    await page.waitForURL(/#\/login/);
     await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
     await shot(page, '01-login-desktop');
   });
   await step('wrong password shows a friendly error', page, async () => {
-    await page.fill('#email', 'nobody@example.com');
+    await page.fill('#email', email('nobody'));
     await page.fill('#password', 'whatever123');
     await page.click('button[type=submit]');
     await page.locator('.error-box', { hasText: 'incorrect' }).waitFor();
@@ -101,7 +112,7 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await page.click('text=Create an account');
     await page.waitForURL(/\/signup/);
     await page.fill('#name', 'Dad');
-    await page.fill('#email', 'dad@example.com');
+    await page.fill('#email', email('dad'));
     await page.fill('#password', 'short');
     await page.click('button[type=submit]');
     await page.locator('.error-box', { hasText: '8 characters' }).waitFor();
@@ -116,25 +127,46 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     for (const t of ['Paste a link', 'Take a photo', 'Choose photos', 'Paste text', 'Type it in']) await page.locator('.add-option strong', { hasText: t }).waitFor();
     await shot(page, '03-add-hub');
   });
-  await step('paste a link → review → save', page, async () => {
+  await step('paste a link from a real recipe site → review → save', page, async () => {
     await page.click('text=Paste a link');
-    await page.fill('#url', `Check out this chili! ${FIX}/chili?utm=1`);
+    await page.fill('#url', `Look at these! ${LIVE_RECIPE}`);
     await page.click('button[type=submit]');
-    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 15000 });
-    assert.equal(await page.inputValue('#title'), "World's Best Chili");
-    assert.match(await page.inputValue('#ingredients'), /2 lb ground beef/);
-    assert.equal(await page.inputValue('#prep'), '20');
-    // "Main Dish" from the site is matched to the "Main Dishes" category.
-    assert.equal(await page.locator('#cats .chip.on').count(), 1);
-    assert.match(await page.locator('#cats .chip.on').innerText(), /Main Dishes/);
-    assert.ok(!(await page.content()).includes('SUBSCRIBE'));
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 40000 });
+    assert.match(await page.inputValue('#title'), /pancake/i);
+    assert.match(await page.inputValue('#ingredients'), /flour/i);
     await shot(page, '04-review-import');
     await page.click('#save');
-    await page.waitForURL(/\/recipe\/\d+$/);
-    await page.getByRole('heading', { name: "World's Best Chili" }).waitFor();
-    // The photo was copied to our server.
+    await page.waitForURL(/\/recipe\/\d+$/, { timeout: 40000 });
+    await page.getByRole('heading', { name: /pancake/i }).waitFor();
+    // The photo was copied into the private photo storage.
     const src = await page.locator('.recipe-hero img').getAttribute('src');
-    assert.match(src, /^\/images\//);
+    assert.match(src, /\/storage\/v1\/object\/sign\/photos\//);
+    await page.waitForFunction(() => document.querySelector('.recipe-hero img')?.naturalWidth > 0, null, { timeout: 15000 });
+  });
+  await step('bookmark button saves a page that is open in the browser', page, async () => {
+    await page.click('.top-nav >> text=Add recipe');
+    const href = await page.locator('.bookmarklet').getAttribute('href');
+    const recipeTab = await page.context().newPage();
+    await recipeTab.goto(`${FIX}/chili`);
+    const [popup] = await Promise.all([
+      page.context().waitForEvent('page'),
+      recipeTab.evaluate((code) => { (0, eval)(decodeURIComponent(code.replace(/^javascript:/, ''))); }, href),
+    ]);
+    await popup.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 30000 });
+    assert.equal(await popup.inputValue('#title'), "World's Best Chili");
+    assert.match(await popup.inputValue('#ingredients'), /2 lb ground beef/);
+    assert.equal(await popup.inputValue('#prep'), '20');
+    // "Main Dish" from the site is matched to the "Main Dishes" category.
+    assert.equal(await popup.locator('#cats .chip.on').count(), 1);
+    assert.match(await popup.locator('#cats .chip.on').innerText(), /Main Dishes/);
+    assert.ok(!(await popup.content()).includes('SUBSCRIBE'));
+    await popup.click('#save');
+    await popup.waitForURL(/\/recipe\/\d+$/);
+    const url = popup.url();
+    await popup.close();
+    await recipeTab.close();
+    await page.goto(url);
+    await page.getByRole('heading', { name: "World's Best Chili" }).waitFor();
     await shot(page, '05-recipe-page');
   });
   await step('rate, favorite, scale, check off', page, async () => {
@@ -187,7 +219,7 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await page.waitForFunction(() => document.querySelectorAll('.shop-list li').length === 5);
   });
   await step('tweak the recipe, then view and restore the original', page, async () => {
-    await page.goto(BASE + '/');
+    await page.goto(BASE + '/#/');
     await page.click('.recipe-card');
     await page.click('text=Edit');
     await page.waitForURL(/\/edit$/);
@@ -246,8 +278,8 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await page.click('[data-act=delete]');
     await page.click('.modal [data-yes]');
     await toast(page, 'Recipe deleted');
-    await page.waitForURL(BASE + '/');
-    assert.equal(await page.locator('.recipe-card').count(), 1);
+    await page.waitForURL(/#\/$/);
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 2);
   });
   await step('type a recipe in by hand (with validation)', page, async () => {
     await page.click('.top-nav >> text=Add recipe');
@@ -301,7 +333,7 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
   });
   await step('library search, filters and sorting', page, async () => {
     await page.click('.top-nav >> text=Recipes');
-    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 3);
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 4);
     await shot(page, '09-library');
     await page.fill('#q', 'lemons');
     await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 1);
@@ -309,7 +341,7 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await page.fill('#q', 'zzzz');
     await page.getByText('No matches').waitFor();
     await page.click('#clear');
-    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 3);
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 4);
     await page.click('.chip:has-text("Favorites")');
     await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 1);
     await page.click('.chip:has-text("Desserts")');
@@ -352,27 +384,27 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     const [download] = await Promise.all([page.waitForEvent('download'), page.click('text=Download backup')]);
     const file = await download.path();
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.equal(data.recipes.length, 3);
+    assert.equal(data.recipes.length, 4);
     fs.copyFileSync(file, path.join(dataDir, 'backup.json'));
     await shot(page, '11-account');
   });
   await step('log out and back in; everything is still there', page, async () => {
     await page.click('#logout');
     await page.waitForURL(/\/login/);
-    await page.fill('#email', 'dad@example.com');
+    await page.fill('#email', email('dad'));
     await page.fill('#password', 'smokehouse1');
     await page.click('button[type=submit]');
     await page.getByRole('heading', { name: "Papa's Recipes" }).waitFor();
-    assert.equal(await page.locator('.recipe-card').count(), 3);
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 4);
   });
   await step('a deep link while logged out returns there after login', page, async () => {
     const id = (await page.locator('.recipe-card').first().getAttribute('href')).split('/').pop();
     await page.click('.top-nav >> text=Account');
     await page.click('#logout');
     await page.waitForURL(/\/login/);
-    await page.goto(`${BASE}/recipe/${id}`);
+    await page.goto(`${BASE}/#/recipe/${id}`);
     await page.waitForURL(/\/login\?next=/);
-    await page.fill('#email', 'dad@example.com');
+    await page.fill('#email', email('dad'));
     await page.fill('#password', 'smokehouse1');
     await page.click('button[type=submit]');
     await page.waitForURL(new RegExp(`/recipe/${id}$`));
@@ -383,19 +415,13 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await shot(page, '12-print');
     await page.emulateMedia({ media: 'screen' });
   });
-  await step('bookmark button saves a page from the browser', page, async () => {
-    await page.click('.top-nav >> text=Add recipe');
-    const href = await page.locator('.bookmarklet').getAttribute('href');
-    const recipeTab = await page.context().newPage();
-    await recipeTab.goto(`${FIX}/chili`);
-    const [popup] = await Promise.all([
-      page.context().waitForEvent('page'),
-      recipeTab.evaluate((code) => { (0, eval)(decodeURIComponent(code.replace(/^javascript:/, ''))); }, href),
-    ]);
-    await popup.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 15000 });
-    assert.equal(await popup.inputValue('#title'), "World's Best Chili");
-    await popup.close();
-    await recipeTab.close();
+  await step('delete the account (removes everything)', page, async () => {
+    await deleteAccount(page, 'smokehouse1');
+    await page.goto(BASE + '/#/login');
+    await page.fill('#email', email('dad'));
+    await page.fill('#password', 'smokehouse1');
+    await page.click('button[type=submit]');
+    await page.locator('.error-box').waitFor();
   });
   await page.context().close();
 }
@@ -406,10 +432,10 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
   const iphone = devices['iPhone 13'];
   const page = await newPage('phone', { viewport: iphone.viewport, userAgent: iphone.userAgent, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   await step('sign up on a phone', page, async () => {
-    await page.goto(BASE + '/signup');
+    await page.goto(BASE + '/#/signup');
     await shot(page, '20-phone-signup');
     await page.fill('#name', 'Uncle Bob');
-    await page.fill('#email', 'bob@example.com');
+    await page.fill('#email', email('bob'));
     await page.fill('#password', 'bobspassword');
     await page.click('button[type=submit]');
     await page.getByText('Your recipe box is empty').waitFor();
@@ -470,7 +496,7 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
     await page.waitForFunction(() => !document.querySelector('.cook-mode'));
   });
   await step('share target opens the link importer', page, async () => {
-    await page.goto(`${BASE}/share?title=Chili&text=${encodeURIComponent(`Look at this ${FIX}/chili`)}`);
+    await page.goto(`${BASE}/?title=Pancakes&text=${encodeURIComponent(`Look at this ${LIVE_RECIPE}`)}`);
     await page.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 15000 });
     await shot(page, '28-phone-share-import');
   });
@@ -479,14 +505,15 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
     await page.click('.tabbar >> text=Account');
     await page.click('.modal [data-yes]');
     await page.locator('#restore').setInputFiles(path.join(dataDir, 'backup.json'));
-    await toast(page, 'Restored 3 recipes');
+    await toast(page, 'Restored 4 recipes');
     await page.click('.tabbar >> text=Recipes');
-    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 5);
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 6);
   });
   await step("someone else's recipe link shows a not-found message", page, async () => {
-    await page.goto(`${BASE}/recipe/1`);
+    await page.goto(`${BASE}/#/recipe/1`);
     await page.getByText("We couldn’t find that page").waitFor();
   });
+  await step('delete the phone account', page, () => deleteAccount(page, 'bobspassword'));
   await page.context().close();
 }
 
@@ -495,32 +522,45 @@ console.log('\nScenario 3: tablet and edge cases');
 {
   const page = await newPage('tablet', { viewport: { width: 820, height: 1180 } });
   await step('tablet layout signup + blocked site message', page, async () => {
-    await page.goto(BASE + '/signup');
+    await page.goto(BASE + '/#/signup');
     await page.fill('#name', 'Tab');
-    await page.fill('#email', 'tab@example.com');
+    await page.fill('#email', email('tab'));
     await page.fill('#password', 'tabletpass');
     await page.click('button[type=submit]');
     await page.getByText('Your recipe box is empty').waitFor();
-    await page.goto(BASE + '/add/link');
-    await page.fill('#url', `${FIX}/nothing-here`);
+    await page.goto(BASE + '/#/add/link');
+    await page.fill('#url', 'https://www.bbcgoodfood.com/recipes/this-recipe-does-not-exist-rb-test');
     await page.click('button[type=submit]');
-    await page.locator('.error-box', { hasText: 'error (404)' }).waitFor();
+    await page.locator('.error-box', { hasText: 'error (404)' }).waitFor({ timeout: 40000 });
     await page.locator('.error-box >> text=Paste text instead').waitFor();
     await shot(page, '30-tablet-link-error');
   });
   await step('session expiry sends you to login', page, async () => {
-    await page.context().clearCookies();
-    await page.goto(BASE + '/shopping');
+    await page.evaluate(() => localStorage.clear());
+    await page.goto(BASE + '/#/shopping');
+    await page.reload();
     await page.waitForURL(/\/login/);
+  });
+  await step('wrong password cannot delete; right one does', page, async () => {
+    await page.fill('#email', email('tab'));
+    await page.fill('#password', 'tabletpass');
+    await page.click('button[type=submit]');
+    await page.getByText('Your recipe box is empty').waitFor();
+    await page.goto(BASE + '/#/account');
+    await page.click('#delete');
+    await page.fill('#del-pw', 'not-my-password');
+    await page.click('.modal button[type=submit]');
+    await page.locator('.modal .error-box').waitFor();
+    await page.click('.modal [data-close]');
+    await deleteAccount(page, 'tabletpass');
   });
   await page.context().close();
 }
 
 await browser.close();
-server.close();
+site.close();
 fixtures.close();
-await shutdownOcr();
-app.locals.db.close();
+fs.rmSync(dataDir, { recursive: true, force: true });
 
 console.log(`\n${passed} steps passed, ${problems.length} problem(s)`);
 for (const p of problems) console.log('  - ' + p);

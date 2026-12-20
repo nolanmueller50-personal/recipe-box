@@ -2,7 +2,7 @@
 // Works for neat recipes ("Ingredients" / "Instructions" headings), for recipes
 // without headings, and for a whole web page that was select-all + copied
 // (it finds the recipe and leaves out the story, comments and nutrition facts).
-import { normalizeFractions, parseDuration, parseQuantity } from '../../public/js/lib/recipe-utils.js';
+import { normalizeFractions, parseDuration, parseQuantity } from './recipe-utils.js';
 
 const TAIL = String.raw`\s*(?:\([^)]{0,40}\))?\s*:?\s*$`;
 const ING_HEAD = new RegExp(String.raw`^\s*(?:ingredients?(?: list)?|what you(?:'|’)?ll need|you(?:'|’)?ll need|you will need|shopping list)` + TAIL, 'i');

@@ -1,0 +1,5 @@
+{
+  "imports": {
+    "cheerio": "npm:cheerio@1.2.0"
+  }
+}

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractRecipeFromHtml, findRecipeNodes, cleanText } from '../server/import/html.js';
-import { parseRecipeText } from '../server/import/text.js';
-import { isPrivateAddress } from '../server/import/fetch.js';
+import { extractRecipeFromHtml, findRecipeNodes, cleanText } from '../supabase/functions/_shared/html.js';
+import { parseRecipeText } from '../public/js/lib/text-parse.js';
+import { isPrivateAddress } from '../supabase/functions/_shared/fetch.js';
 
 const page = (head, body = '') => `<!doctype html><html><head><title>Page Title | Site</title>${head}</head><body>${body}</body></html>`;
 const ld = (obj) => `<script type="application/ld+json">${JSON.stringify(obj)}</script>`;
@@ -270,4 +270,11 @@ vanilla.
 
 test('servings ranges with dashes are kept together', () => {
   assert.equal(parseRecipeText('Chili\nServes 4 - 6\nIngredients\n1 lb beef').servings, '4 - 6');
+});
+
+test('cloud function copy of recipe helpers is up to date', async () => {
+  const fs = await import('node:fs');
+  const original = fs.readFileSync('public/js/lib/recipe-utils.js', 'utf8');
+  const copy = fs.readFileSync('supabase/functions/_shared/recipe-utils.js', 'utf8');
+  assert.ok(copy.endsWith(original), 'run: node scripts/sync-shared.js');
 });

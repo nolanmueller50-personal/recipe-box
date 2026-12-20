@@ -17,7 +17,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
     <div class="page-head">
       <h1>${firstName ? `${firstName}'s Recipes` : 'My Recipes'}<span class="count" id="count"></span></h1>
       <span class="spacer"></span>
-      <a class="btn small ghost" href="/categories" data-link>${icon('tag')} Categories</a>
+      <a class="btn small ghost" href="#/categories" data-link>${icon('tag')} Categories</a>
     </div>
     <div class="toolbar">
       <label class="search-box"><span class="sr-only">Search recipes</span>${icon('search')}
@@ -49,7 +49,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
         const k = b.dataset.key;
         f.favorite = k === 'fav';
         f.category = k === 'fav' ? '' : k;
-        history.replaceState({}, '', '/');
+        history.replaceState({}, '', location.pathname + '#/');
         renderChips();
         load();
       };
@@ -75,9 +75,9 @@ export async function renderLibrary({ app, query, isCurrent }) {
           <h2>Your recipe box is empty</h2>
           <p>Add your first recipe by pasting a link, snapping a photo of a recipe card, or typing it in.</p>
           <div class="row" style="justify-content:center">
-            <a class="btn primary" href="/add/link" data-link>${icon('link')} Paste a link</a>
-            <a class="btn" href="/add/photo" data-link>${icon('camera')} Scan a photo</a>
-            <a class="btn" href="/add" data-link>More ways</a>
+            <a class="btn primary" href="#/add/link" data-link>${icon('link')} Paste a link</a>
+            <a class="btn" href="#/add/photo" data-link>${icon('camera')} Scan a photo</a>
+            <a class="btn" href="#/add" data-link>More ways</a>
           </div>
         </div>`;
       return;
@@ -108,7 +108,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
 function card(r) {
   const time = formatMinutes(r.total_minutes || ((r.prep_minutes || 0) + (r.cook_minutes || 0)));
   return `
-  <a class="recipe-card" href="/recipe/${r.id}" data-link>
+  <a class="recipe-card" href="#/recipe/${r.id}" data-link>
     <div class="thumb">${recipeImage(r)}${r.favorite ? `<span class="fav" title="Favorite">${icon('heart', 'fill="currentColor"')}</span>` : ''}</div>
     <div class="body">
       <h3>${esc(r.title)}</h3>
