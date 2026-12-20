@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Save, scan and organize recipes",
   "scripts": {
-    "test": "node --test --test-reporter=spec test/",
+    "test": "node --test --test-reporter=spec \"test/*.test.js\"",
     "start": "node scripts/serve.js",
     "e2e": "node e2e/run.js",
     "deploy": "node scripts/sync-shared.js && npx supabase db push && npx supabase functions deploy --use-api"
