@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { startServer } from '../scripts/serve.js';
+import ExcelJS from 'exceljs';
 
 const SHOTS = path.resolve('e2e/screenshots');
 fs.rmSync(SHOTS, { recursive: true, force: true });
@@ -512,6 +513,48 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
   await step("someone else's recipe link shows a not-found message", page, async () => {
     await page.goto(`${BASE}/#/recipe/1`);
     await page.getByText("We couldn’t find that page").waitFor();
+  });
+  await step('export everything to an Excel spreadsheet', page, async () => {
+    await page.goto(BASE + '/#/account');
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 120000 }), page.click('#excel')]);
+    assert.match(download.suggestedFilename(), /^recipes-\d{4}-\d{2}-\d{2}\.xlsx$/);
+    const file = path.join(SHOTS, 'export.xlsx');
+    await download.saveAs(file);
+    await toast(page, 'Spreadsheet downloaded');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(file);
+    const names = wb.worksheets.map((w) => w.name);
+    assert.equal(names[0], 'All recipes');
+    assert.equal(names.length, 1 + 6, names.join(', '));
+    const index = wb.getWorksheet('All recipes');
+    assert.equal(index.getCell('A1').value, "Uncle Bob's Recipes");
+    // Every recipe in the table links to its own tab, and every tab links back.
+    const titles = [];
+    for (let r = 5; r <= 10; r++) {
+      const v = index.getCell(`A${r}`).value;
+      assert.ok(v.hyperlink && names.includes(v.hyperlink.match(/^#'(.+)'!A1$/)[1]), `row ${r} links to a tab`);
+      titles.push(v.text);
+    }
+    assert.ok(titles.includes('Chewy Oatmeal Cookies') && titles.includes("World's Best Chili"), titles.join(', '));
+    assert.ok(index.autoFilter, 'header row has filters');
+    const cookies = wb.getWorksheet(index.getCell(`A${5 + titles.indexOf('Chewy Oatmeal Cookies')}`).value.hyperlink.match(/^#'(.+)'!A1$/)[1]);
+    assert.equal(cookies.getCell('A1').value.hyperlink, "#'All recipes'!A1");
+    const text = [];
+    cookies.eachRow((row) => row.eachCell((c) => text.push(typeof c.value === 'object' && c.value ? c.value.text || '' : String(c.value ?? ''))));
+    const all = text.join('\n');
+    for (const want of ['Ingredients', 'Instructions', '1 cup butter, softened', 'Preheat the oven to 350 degrees F.', 'Original photo', 'Desserts']) {
+      assert.ok(all.includes(want), `cookie tab has "${want}"`);
+    }
+    // Pictures are embedded: the scanned card on the cookie tab, the photo on the chili tab.
+    assert.ok(cookies.getImages().length >= 1, 'scan embedded');
+    const pancakes = wb.getWorksheet(names.find((n) => /pancake/i.test(n)));
+    assert.ok(pancakes.getImages().length >= 1, 'pancake photo embedded');
+    // A picture that only exists as a web link is linked instead.
+    const chili = wb.getWorksheet(names.find((n) => n.startsWith('World')));
+    assert.ok(chili.getImages().length === 0 && JSON.stringify(chili.getSheetValues()).includes('Open picture'), 'chili picture linked');
+    const chiliText = [];
+    chili.eachRow((row) => row.eachCell((c) => chiliText.push(String(c.value?.text ?? c.value ?? ''))));
+    assert.ok(chiliText.join('\n').includes('Kids loved it'), 'cooking journal included');
   });
   await step('delete the phone account', page, () => deleteAccount(page, 'bobspassword'));
   await page.context().close();

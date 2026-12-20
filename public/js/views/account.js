@@ -28,9 +28,14 @@ export function renderAccount({ app, query }) {
 
     <div class="card" id="backup">
       <h2>Backup</h2>
-      <p class="muted">Download a copy of all your recipes, photos, notes and ratings. Keep it somewhere safe, or use it to move your recipes to another Recipe Box.</p>
+      <p class="muted">Download a copy of all your recipes, photos, notes and ratings.</p>
+      <ul class="muted backup-kinds">
+        <li><strong>Excel spreadsheet</strong>: easy to read and print with Excel, Google Sheets or Numbers. A list of all recipes with links to a tab for each one, with its photos. Works even without this website.</li>
+        <li><strong>Backup file</strong>: an exact copy you can restore into Recipe Box later.</li>
+      </ul>
       <div class="row">
-        <button class="btn" id="export" type="button">${icon('download')} Download backup</button>
+        <button class="btn primary" id="excel" type="button">${icon('download')} Download as Excel</button>
+        <button class="btn" id="export" type="button">${icon('download')} Download backup file</button>
         <label class="btn" style="position:relative">${icon('upload')} Restore from backup
           <input type="file" accept=".json,application/json" id="restore" style="position:absolute;inset:0;opacity:0;cursor:pointer"></label>
       </div>
@@ -146,6 +151,33 @@ export function renderAccount({ app, query }) {
       toast(ex.message || 'Could not make the backup. Please try again.', { error: true });
     } finally {
       btn.classList.remove('loading');
+    }
+  };
+  app.querySelector('#excel').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const label = btn.innerHTML;
+    btn.classList.add('loading');
+    btn.disabled = true;
+    try {
+      const { exportRecipesToExcel } = await import('../excel-export.js');
+      const blob = await exportRecipesToExcel({
+        ownerName: state.user?.name || '',
+        onProgress: (text) => { btn.textContent = text; },
+      });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `recipes-${todayIso()}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      toast('Spreadsheet downloaded');
+    } catch (ex) {
+      toast(ex.message || 'Could not make the spreadsheet. Please try again.', { error: true });
+    } finally {
+      btn.innerHTML = label;
+      btn.classList.remove('loading');
+      btn.disabled = false;
     }
   };
   if (query.get('section') === 'backup') setTimeout(() => app.querySelector('#backup').scrollIntoView({ behavior: 'smooth' }), 50);

@@ -26,7 +26,8 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - **Family & friends** (button on the Recipes page). Add someone by email; once you've both added each other, you can browse each other's recipes and save copies. Private notes and cooking journals are never shown, and adding an email never reveals whether that person has an account. A badge shows when someone has added you.
 - Print-friendly recipe pages, and copying a recipe as text.
 - Accounts with private data: each person only sees their own recipes. Forgot-password emails.
-- Backup download that includes photos.
+- **Download as Excel** (Account → Backup): an "All recipes" tab you can sort and filter, where each name links to a tab for that recipe with its photo, ingredients, steps, notes, journal and original scanned photos. Opens in Excel, Google Sheets or Numbers, so recipes stay usable even without this site.
+- Backup file download (includes photos) that can be restored into Recipe Box.
 
 ## Where it runs (free)
 
@@ -60,6 +61,9 @@ git push              # publishes the website
 To try the website locally: `npm start`, then open http://localhost:5173. It uses the real Supabase project.
 
 The Supabase URL and the publishable key are in `public/js/config.js`. The publishable key is meant to be public; the security rules in `supabase/migrations/` protect the data.
+
+### Seeing who has signed up
+Supabase dashboard → Authentication → Users (https://supabase.com/dashboard/project/nlaqojnjghyorpvebndb/auth/users) lists every account with its email, sign-up date and last sign-in. Names are in Table Editor → `profiles`.
 
 ### Stopping new sign-ups
 Once the family has accounts: Supabase dashboard → Authentication → Sign In / Providers → turn off "Allow new users to sign up".

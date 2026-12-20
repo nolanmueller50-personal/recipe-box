@@ -322,6 +322,32 @@ function blobToDataUrl(blob) {
   });
 }
 
+/** Everything needed for the Excel export, with photos as Blobs. */
+export async function exportForSpreadsheet(onProgress) {
+  await requireUid();
+  const rows = check(await sb.from('recipes')
+    .select('*, recipe_categories(categories(name)), cook_logs(cooked_on, rating, note)')
+    .order('title'));
+  const blob = async (p) => {
+    if (!isStoragePath(p)) return null;
+    const { data } = await sb.storage.from(BUCKET).download(p);
+    return data || null;
+  };
+  const out = [];
+  for (const [i, r] of rows.entries()) {
+    onProgress?.(i, rows.length);
+    out.push({
+      ...r,
+      categories: (r.recipe_categories || []).map((x) => x.categories?.name).filter(Boolean).sort((a, b) => a.localeCompare(b)),
+      cooks: (r.cook_logs || []).sort((a, b) => b.cooked_on.localeCompare(a.cooked_on)),
+      imageBlob: await blob(r.image),
+      imageUrl: /^https?:/.test(r.image || '') ? r.image : null,
+      scanBlobs: (await Promise.all((r.scans || []).map(blob))).filter(Boolean),
+    });
+  }
+  return out;
+}
+
 export async function exportBackup() {
   await requireUid();
   const ids = check(await sb.from('recipes').select('id').order('id')).map((r) => r.id);
