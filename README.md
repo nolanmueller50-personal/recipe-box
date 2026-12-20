@@ -23,6 +23,7 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - Shopping list built from recipes, grouped by recipe and easy to share by text.
 - Search by name, ingredient or notes; sort by newest, A–Z, rating or recently cooked.
 - **Share a recipe with a private link** (Share button on any recipe). Whoever opens it sees the recipe, even without an account, and can save their own copy with one tap. Your notes are only included if you tick the box, and "Stop sharing" turns the link off.
+- **Family & friends** (button on the Recipes page). Add someone by email; once you've both added each other, you can browse each other's recipes and save copies. Private notes and cooking journals are never shown, and adding an email never reveals whether that person has an account. A badge shows when someone has added you.
 - Print-friendly recipe pages, and copying a recipe as text.
 - Accounts with private data: each person only sees their own recipes. Forgot-password emails.
 - Backup download that includes photos.

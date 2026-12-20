@@ -649,9 +649,8 @@ on('GET', /^\/api\/shared\/([\w-]+)$/, async ({ m }) => {
   }
   return { recipe: s };
 });
-on('POST', /^\/api\/shared\/([\w-]+)\/save$/, async ({ m }) => {
-  const uid = await requireUid();
-  const s = await sharedRecipe(m[1]);
+/** Save a copy of someone else's recipe (from a share link or a friend) into my box. */
+async function copyIntoMyBox(uid, s) {
   let image = null;
   if (isStoragePath(s.image)) {
     // Copy the picture into the new owner's own photos.
@@ -669,6 +668,59 @@ on('POST', /^\/api\/shared\/([\w-]+)\/save$/, async ({ m }) => {
   if (s.notes) d.notes = `Notes from ${s.shared_by}:\n${s.notes}`;
   const id = await insertRecipe(uid, d, image, []);
   return { recipe: await hydrate(id) };
+}
+on('POST', /^\/api\/shared\/([\w-]+)\/save$/, async ({ m }) => {
+  const uid = await requireUid();
+  return copyIntoMyBox(uid, await sharedRecipe(m[1]));
+});
+
+// family & friends
+const isUuid = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const notFriends = () => new HttpError(403, "You can only see someone's recipes after you've both added each other.");
+
+on('GET', /^\/api\/friends$/, async () => {
+  await requireUid();
+  return check(await sb.rpc('friend_overview'));
+});
+on('POST', /^\/api\/friends$/, async ({ body }) => {
+  const uid = await requireUid();
+  const emailAddr = str(body?.email, 254).toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailAddr)) throw bad('Please enter a valid email address.');
+  const { data: { user } } = await sb.auth.getUser();
+  if (user?.email?.toLowerCase() === emailAddr) throw bad("That's your own email address.");
+  const { error } = await sb.from('friend_adds').insert({ user_id: uid, email: emailAddr });
+  if (error && error.code !== '23505') check({ error });
+  return check(await sb.rpc('friend_overview'));
+});
+on('DELETE', /^\/api\/friends$/, async ({ query }) => {
+  await requireUid();
+  check(await sb.from('friend_adds').delete().eq('email', str(query.get('email'), 254).toLowerCase()));
+  return check(await sb.rpc('friend_overview'));
+});
+on('GET', /^\/api\/friends\/([\w-]+)\/recipes$/, async ({ m }) => {
+  await requireUid();
+  if (!isUuid(m[1])) throw notFriends();
+  const data = check(await sb.rpc('friend_recipes', { friend: m[1] }));
+  if (!data) throw notFriends();
+  await signPaths(data.recipes.map((r) => r.image));
+  data.recipes = data.recipes.map((r) => ({ ...r, image: displayUrl(r.image) }));
+  return data;
+});
+async function friendRecipe(friend, id) {
+  if (!isUuid(friend) || !/^\d+$/.test(id)) throw notFriends();
+  const r = check(await sb.rpc('friend_recipe', { friend, recipe: Number(id) }));
+  if (!r) throw notFriends();
+  return r;
+}
+on('GET', /^\/api\/friends\/([\w-]+)\/recipes\/(\d+)$/, async ({ m }) => {
+  await requireUid();
+  const r = await friendRecipe(m[1], m[2]);
+  await signPaths([r.image]);
+  return { recipe: { ...r, image: displayUrl(r.image) } };
+});
+on('POST', /^\/api\/friends\/([\w-]+)\/recipes\/(\d+)\/save$/, async ({ m }) => {
+  const uid = await requireUid();
+  return copyIntoMyBox(uid, await friendRecipe(m[1], m[2]));
 });
 
 // cook journal

@@ -11,6 +11,7 @@ import { renderShopping } from './views/shopping.js';
 import { renderCategories } from './views/categories.js';
 import { renderAccount } from './views/account.js';
 import { renderShared } from './views/shared.js';
+import { renderFamily, renderFriendBox, renderFriendRecipe } from './views/family.js';
 
 const app = document.getElementById('app');
 
@@ -34,6 +35,9 @@ const routes = [
   { path: /^\/shopping$/, view: renderShopping, nav: 'shopping' },
   { path: /^\/categories$/, view: renderCategories, nav: 'recipes' },
   { path: /^\/account$/, view: renderAccount, nav: 'account' },
+  { path: /^\/family$/, view: renderFamily, nav: 'recipes' },
+  { path: /^\/family\/([0-9a-f-]{36})$/, view: renderFriendBox, nav: 'recipes' },
+  { path: /^\/family\/([0-9a-f-]{36})\/(\d+)$/, view: renderFriendRecipe, nav: 'recipes' },
   // A recipe someone shared: open to everyone with the link.
   { path: /^\/s\/([\w-]+)$/, view: renderShared, nav: 'recipes', anyone: true },
 ];

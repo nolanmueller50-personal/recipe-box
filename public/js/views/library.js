@@ -17,6 +17,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
     <div class="page-head">
       <h1>${firstName ? `${firstName}'s Recipes` : 'My Recipes'}<span class="count" id="count"></span></h1>
       <span class="spacer"></span>
+      <a class="btn small ghost" href="#/family" data-link id="family-link">${icon('user')} Family &amp; friends</a>
       <a class="btn small ghost" href="#/categories" data-link>${icon('tag')} Categories</a>
     </div>
     <div class="toolbar">
@@ -92,7 +93,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
       };
       return;
     }
-    box.innerHTML = `<div class="recipe-grid">${recipes.map(card).join('')}</div>`;
+    box.innerHTML = `<div class="recipe-grid">${recipes.map((r) => card(r)).join('')}</div>`;
   };
 
   let timer;
@@ -102,13 +103,19 @@ export async function renderLibrary({ app, query, isCurrent }) {
   });
   sortEl.onchange = () => { f.sort = sortEl.value; load(); };
   renderChips();
+  // Let people know when someone added them (without slowing down the page).
+  api('/api/friends').then((d) => {
+    const n = d.incoming.length;
+    const link = app.querySelector('#family-link');
+    if (n && link && isCurrent()) link.insertAdjacentHTML('beforeend', ` <span class="badge" title="${n} new">${n}</span>`);
+  }).catch(() => {});
   await load();
 }
 
-function card(r) {
+export function card(r, href = `#/recipe/${r.id}`) {
   const time = formatMinutes(r.total_minutes || ((r.prep_minutes || 0) + (r.cook_minutes || 0)));
   return `
-  <a class="recipe-card" href="#/recipe/${r.id}" data-link>
+  <a class="recipe-card" href="${href}" data-link>
     <div class="thumb">${recipeImage(r)}${r.favorite ? `<span class="fav" title="Favorite">${icon('heart', 'fill="currentColor"')}</span>` : ''}</div>
     <div class="body">
       <h3>${esc(r.title)}</h3>

@@ -16,13 +16,8 @@ function list(items, ordered) {
   }).join('');
 }
 
-export async function renderShared({ app, params, isCurrent }) {
-  const token = params[0];
-  const { recipe: r } = await api(`/api/shared/${token}`);
-  if (!isCurrent()) return;
-  document.title = `${r.title} · Recipe Box`;
-  const here = `/s/${token}`;
-
+/** Read-only recipe page used for share links and friends' recipes. */
+export function readonlyRecipeHtml(r, { banner, action }) {
   const facts = [
     r.servings && ['Servings', esc(r.servings)],
     r.prep_minutes && ['Prep', esc(formatMinutes(r.prep_minutes))],
@@ -30,22 +25,8 @@ export async function renderShared({ app, params, isCurrent }) {
     r.total_minutes && ['Total', esc(formatMinutes(r.total_minutes))],
   ].filter(Boolean);
 
-  let action;
-  if (r.is_mine) {
-    action = `<a class="btn primary" href="#/recipe/${r.recipe_id}" data-link>${icon('book')} Open in my recipes</a>`;
-  } else if (state.user) {
-    action = `<button class="btn primary" id="save">${icon('plus')} Save to my recipe box</button>`;
-  } else {
-    action = `
-      <a class="btn primary" href="#/signup?next=${encodeURIComponent(here)}" data-link>${icon('plus')} Save it: create a free account</a>
-      <a class="btn" href="#/login?next=${encodeURIComponent(here)}" data-link>I have an account</a>`;
-  }
-
-  app.className = '';
-  app.innerHTML = `
-    <div class="notice info shared-banner">${icon('share')}<div style="flex:1">
-      ${r.is_mine ? 'This is how your shared recipe looks to others.' : `<strong>${esc(r.shared_by)}</strong> shared this recipe with you.`}
-    </div></div>
+  return `
+    ${banner}
     <div class="recipe-top">
       <div class="recipe-hero">${recipeImage(r)}</div>
       <div class="recipe-info">
@@ -68,6 +49,30 @@ export async function renderShared({ app, params, isCurrent }) {
         ${r.notes ? `<div class="card mt"><h2>${esc(r.shared_by)}'s notes</h2><p class="pre-line">${esc(r.notes)}</p></div>` : ''}
       </section>
     </div>`;
+}
+
+export async function renderShared({ app, params, isCurrent }) {
+  const token = params[0];
+  const { recipe: r } = await api(`/api/shared/${token}`);
+  if (!isCurrent()) return;
+  document.title = `${r.title} · Recipe Box`;
+  const here = `/s/${token}`;
+
+  let action;
+  if (r.is_mine) {
+    action = `<a class="btn primary" href="#/recipe/${r.recipe_id}" data-link>${icon('book')} Open in my recipes</a>`;
+  } else if (state.user) {
+    action = `<button class="btn primary" id="save">${icon('plus')} Save to my recipe box</button>`;
+  } else {
+    action = `
+      <a class="btn primary" href="#/signup?next=${encodeURIComponent(here)}" data-link>${icon('plus')} Save it: create a free account</a>
+      <a class="btn" href="#/login?next=${encodeURIComponent(here)}" data-link>I have an account</a>`;
+  }
+  const banner = `<div class="notice info shared-banner">${icon('share')}<div style="flex:1">
+      ${r.is_mine ? 'This is how your shared recipe looks to others.' : `<strong>${esc(r.shared_by)}</strong> shared this recipe with you.`}
+    </div></div>`;
+  app.className = '';
+  app.innerHTML = readonlyRecipeHtml(r, { banner, action });
 
   const save = app.querySelector('#save');
   if (save) {

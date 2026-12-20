@@ -621,6 +621,131 @@ console.log('\nScenario 4: sharing a recipe with family');
 }
 
 // =====================================================================
+console.log('\nScenario 5: family & friends see each other\'s recipes');
+{
+  const dad = await newPage('fam-dad');
+  const me = await newPage('fam-me', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const stranger = await newPage('fam-stranger');
+  const signup = async (page, name, who, pw) => {
+    await page.goto(BASE + '/#/signup');
+    await page.fill('#name', name);
+    await page.fill('#email', email(who));
+    await page.fill('#password', pw);
+    await page.click('button[type=submit]');
+    await page.getByText('Your recipe box is empty').waitFor();
+  };
+  let dadId = '';
+  let photoPath = '';
+  await step('dad saves a recipe with a photo and a private note', dad, async () => {
+    await signup(dad, 'Big Al', 'famdad', 'famdadpass1');
+    await dad.goto(BASE + '/#/add/manual');
+    await dad.fill('#title', 'Smoked Brisket');
+    await dad.locator('#img-file').setInputFiles('test/fixtures/recipe-photo.jpg');
+    await dad.waitForFunction(() => document.querySelector('.editor-image img'), null, { timeout: 20000 });
+    await dad.fill('#ingredients', '1 brisket\n2 tablespoons salt\n2 tablespoons pepper');
+    await dad.fill('#instructions', 'Rub it.\nSmoke at 250°F for 12 hours.');
+    await dad.click('#cats .chip:has-text("Grilling")');
+    await dad.click('#save');
+    await dad.getByRole('heading', { name: 'Smoked Brisket' }).waitFor();
+    await dad.fill('#notes', 'SECRET: the trick is the coffee rub.');
+    await dad.locator('#note-state', { hasText: 'Saved' }).waitFor({ timeout: 10000 });
+  });
+  await step('adding checks the email and does not reveal who has an account', dad, async () => {
+    await dad.click('text=All recipes');
+    await dad.click('text=Family & friends');
+    await dad.getByRole('heading', { name: 'Family & friends', exact: true }).waitFor();
+    await dad.fill('#friend-email', 'not-an-email');
+    await dad.click('#add-form button[type=submit]');
+    await dad.locator('.error-box', { hasText: 'valid email' }).waitFor();
+    await dad.fill('#friend-email', email('famdad'));
+    await dad.click('#add-form button[type=submit]');
+    await dad.locator('.error-box', { hasText: 'your own email' }).waitFor();
+    // The son hasn't signed up yet: it simply waits.
+    await dad.fill('#friend-email', email('famme').toUpperCase());
+    await dad.click('#add-form button[type=submit]');
+    await dad.locator('.people', { hasText: email('famme') }).waitFor();
+    await dad.getByRole('heading', { name: 'Waiting for them to add you back' }).waitFor();
+    await shot(dad, '50-family-waiting');
+  });
+  await step('son signs up later, sees "Added you" and adds dad back', me, async () => {
+    await signup(me, 'Nolan', 'famme', 'fammepass1');
+    await me.locator('#family-link .badge', { hasText: '1' }).waitFor({ timeout: 15000 });
+    await me.click('#family-link');
+    await me.getByRole('heading', { name: 'Added you' }).waitFor();
+    await me.locator('.person', { hasText: 'Big Al' }).waitFor();
+    await shot(me, '51-family-added-you');
+    await me.click('[data-add]');
+    await toast(me, 'You can now see each other');
+    await me.locator('.person', { hasText: '1 recipe' }).waitFor();
+    await shot(me, '52-family-friends');
+  });
+  await step("son browses dad's recipes: photo yes, private notes no", me, async () => {
+    await me.click('text=See recipes');
+    await me.getByRole('heading', { name: "Big's Recipes" }).waitFor();
+    dadId = me.url().split('/').pop();
+    await me.fill('#q', 'brisket');
+    await me.click('.recipe-card:has-text("Smoked Brisket")');
+    await me.getByRole('heading', { name: 'Smoked Brisket' }).waitFor();
+    await me.waitForFunction(() => document.querySelector('.recipe-hero img')?.naturalWidth > 0, null, { timeout: 15000 });
+    const src = await me.locator('.recipe-hero img').getAttribute('src');
+    photoPath = decodeURIComponent(src.match(/\/sign\/photos\/([^?]+)/)[1]);
+    assert.ok(!(await me.content()).includes('coffee rub'), 'private notes are not shown');
+    await me.getByText('Grilling').first().waitFor();
+    await shot(me, '53-family-recipe');
+  });
+  await step("son saves a copy of dad's recipe", me, async () => {
+    await me.click('#save');
+    await me.waitForURL(/\/recipe\/\d+$/, { timeout: 30000 });
+    await toast(me, 'Saved to your recipe box');
+    await me.getByRole('heading', { name: 'Smoked Brisket' }).waitFor();
+    assert.equal(await me.inputValue('#notes'), '');
+    assert.match(await me.locator('.recipe-hero img').getAttribute('src'), /\/sign\/photos\//);
+  });
+  await step("a stranger can't see dad's recipes or photos, even after adding him", stranger, async () => {
+    await signup(stranger, 'Stranger', 'famstranger', 'strangerpass1');
+    await stranger.goto(`${BASE}/#/family/${dadId}`);
+    await stranger.getByText("after you've both added each other").waitFor();
+    await stranger.goto(BASE + '/#/family');
+    await stranger.fill('#friend-email', email('famdad'));
+    await stranger.click('#add-form button[type=submit]');
+    await stranger.getByRole('heading', { name: 'Waiting for them to add you back' }).waitFor();
+    await stranger.goto(`${BASE}/#/family/${dadId}`);
+    await stranger.getByText("after you've both added each other").waitFor();
+    const leak = await stranger.evaluate(async (path) => {
+      const { sb } = await import('./js/backend.js');
+      const signed = await sb.storage.from('photos').createSignedUrl(path, 60);
+      const listed = await sb.storage.from('photos').list(path.split('/')[0]);
+      const helper = await sb.rpc('are_friends', { a: crypto.randomUUID(), b: crypto.randomUUID() });
+      const one = await sb.rpc('friend_recipe', { friend: path.split('/')[0], recipe: 1 });
+      return { signed: Boolean(signed.data?.signedUrl), listed: (listed.data || []).length, helper: !helper.error, one: one.data };
+    }, photoPath);
+    assert.deepEqual(leak, { signed: false, listed: 0, helper: false, one: null });
+  });
+  await step('dad sees the stranger under "Added you" but shares nothing unless he adds back', dad, async () => {
+    await dad.reload();
+    await dad.locator('.person', { hasText: 'Stranger' }).waitFor();
+    // The son is a friend (his box has the 1 copy he saved); the stranger is only a request.
+    await dad.locator('.person', { hasText: 'Nolan' }).filter({ hasText: '1 recipe' }).waitFor();
+    assert.equal(await dad.locator('.person', { hasText: 'Stranger' }).locator('[data-add]').count(), 1);
+  });
+  await step('removing ends access both ways', dad, async () => {
+    await dad.click(`[aria-label="Remove Nolan"]`);
+    await dad.click('.modal [data-yes]');
+    await toast(dad, 'Removed');
+    await me.goto(`${BASE}/#/family/${dadId}`);
+    await me.getByText("after you've both added each other").waitFor();
+    await me.goto(BASE + '/#/family');
+    await me.getByRole('heading', { name: 'Waiting for them to add you back' }).waitFor();
+  });
+  await step('clean up the family test accounts', dad, async () => {
+    await deleteAccount(dad, 'famdadpass1');
+    await deleteAccount(me, 'fammepass1');
+    await deleteAccount(stranger, 'strangerpass1');
+  });
+  for (const p of [dad, me, stranger]) await p.context().close();
+}
+
+// =====================================================================
 console.log('\nScenario 3: tablet and edge cases');
 {
   const page = await newPage('tablet', { viewport: { width: 820, height: 1180 } });
@@ -666,6 +791,24 @@ console.log('\nScenario 3: tablet and edge cases');
 }
 
 await browser.close();
+
+// Safety net: delete any test account a failed step left behind.
+const SUPA = 'https://nlaqojnjghyorpvebndb.supabase.co';
+const PUB = 'sb_publishable_YZeko-X8eAsIEa8NVifgFQ_ggt9rAbr';
+const TEST_ACCOUNTS = [['dad', 'smokehouse1'], ['dad', 'grillmaster'], ['bob', 'bobspassword'], ['tab', 'tabletpass'],
+  ['grandpa', 'sharepass1'], ['kid', 'kidpass123'], ['famdad', 'famdadpass1'], ['famme', 'fammepass1'], ['famstranger', 'strangerpass1']];
+let leftovers = 0;
+for (const [who, password] of TEST_ACCOUNTS) {
+  const res = await fetch(`${SUPA}/auth/v1/token?grant_type=password`, {
+    method: 'POST', headers: { apikey: PUB, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email(who), password }),
+  });
+  if (!res.ok) continue;
+  const { access_token } = await res.json();
+  const del = await fetch(`${SUPA}/functions/v1/delete-account`, { method: 'POST', headers: { apikey: PUB, Authorization: `Bearer ${access_token}` } });
+  leftovers++;
+  if (!del.ok) problems.push(`cleanup: could not delete ${email(who)}`);
+}
+if (leftovers) console.log(`(cleaned up ${leftovers} leftover test account${leftovers > 1 ? 's' : ''})`);
 site.close();
 fixtures.close();
 fs.rmSync(dataDir, { recursive: true, force: true });
