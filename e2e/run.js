@@ -1,0 +1,528 @@
+// End-to-end user scenarios in a real browser (Chromium via Playwright).
+// Usage: node e2e/run.js            (screenshots go to e2e/screenshots/)
+import { chromium, devices } from 'playwright';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { createApp } from '../server/app.js';
+import { shutdownOcr } from '../server/import/ocr.js';
+
+const SHOTS = path.resolve('e2e/screenshots');
+fs.rmSync(SHOTS, { recursive: true, force: true });
+fs.mkdirSync(SHOTS, { recursive: true });
+
+// ---------- servers ----------
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recipebox-e2e-'));
+const app = createApp({ dataDir, allowPrivateUrls: true, bcryptRounds: 4, maxAttempts: 10000 });
+const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+const BASE = `http://localhost:${server.address().port}`;
+
+const PNG_PHOTO = fs.readFileSync('public/icons/icon-512.png');
+const fixtures = http.createServer((req, res) => {
+  if (req.url.startsWith('/chili')) {
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<!doctype html><html><head><title>World's Best Chili | Ad Heavy Recipes</title>
+      <script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org', '@type': 'Recipe', name: "World's Best Chili",
+        description: 'A hearty, smoky beef chili.',
+        image: `${FIX}/photo.png`, recipeYield: '6 servings', prepTime: 'PT20M', cookTime: 'PT1H30M', totalTime: 'PT1H50M',
+        recipeIngredient: ['2 lb ground beef', '1 large onion, diced', '2 (15 oz) cans kidney beans', '1 1/2 tablespoons chili powder', '1/2 teaspoon salt'],
+        recipeInstructions: [
+          { '@type': 'HowToStep', text: 'Brown the beef and onion in a large pot.' },
+          { '@type': 'HowToStep', text: 'Stir in the beans and chili powder.' },
+          { '@type': 'HowToStep', text: 'Simmer for 90 minutes, stirring now and then.' },
+        ],
+        recipeCategory: 'Main Dish',
+      })}</script></head><body><h1>Long story...</h1><div class="popup">SUBSCRIBE!</div></body></html>`);
+  } else if (req.url === '/photo.png') {
+    res.setHeader('Content-Type', 'image/png');
+    res.end(PNG_PHOTO);
+  } else { res.statusCode = 404; res.end(); }
+});
+await new Promise((r) => fixtures.listen(0, r));
+const FIX = `http://localhost:${fixtures.address().port}`;
+
+// ---------- harness ----------
+const browser = await chromium.launch();
+const problems = [];
+let passed = 0;
+
+async function newPage(name, opts = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, ...opts });
+  const page = await context.newPage();
+  page.on('pageerror', (e) => problems.push(`[${name}] page error: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !/favicon|Failed to load resource: the server responded with a status of (400|401|404|422|502)/.test(m.text())) {
+      problems.push(`[${name}] console: ${m.text()}`);
+    }
+  });
+  page.on('dialog', (d) => { problems.push(`[${name}] unexpected native dialog: ${d.message()}`); d.dismiss(); });
+  return page;
+}
+
+async function shot(page, name, full = true) {
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: full });
+}
+
+async function step(name, page, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  ✔ ${name}`);
+  } catch (e) {
+    problems.push(`${name}: ${e.message.split('\n')[0]}`);
+    console.log(`  ✖ ${name}\n      ${e.message.split('\n').slice(0, 3).join('\n      ')}`);
+    await page.screenshot({ path: path.join(SHOTS, `FAIL-${name.replace(/\W+/g, '-')}.png`), fullPage: true }).catch(() => {});
+  }
+}
+
+const toast = (page, text) => page.locator('.toast', { hasText: text }).first().waitFor({ timeout: 8000 });
+
+// =====================================================================
+console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from a link');
+{
+  const page = await newPage('desktop');
+  await step('logged-out visitor is sent to the login page', page, async () => {
+    await page.goto(BASE + '/');
+    await page.waitForURL(/\/login/);
+    await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+    await shot(page, '01-login-desktop');
+  });
+  await step('wrong password shows a friendly error', page, async () => {
+    await page.fill('#email', 'nobody@example.com');
+    await page.fill('#password', 'whatever123');
+    await page.click('button[type=submit]');
+    await page.locator('.error-box', { hasText: 'incorrect' }).waitFor();
+  });
+  await step('create an account', page, async () => {
+    await page.click('text=Create an account');
+    await page.waitForURL(/\/signup/);
+    await page.fill('#name', 'Dad');
+    await page.fill('#email', 'dad@example.com');
+    await page.fill('#password', 'short');
+    await page.click('button[type=submit]');
+    await page.locator('.error-box', { hasText: '8 characters' }).waitFor();
+    await page.fill('#password', 'grillmaster');
+    await page.click('button[type=submit]');
+    await page.getByRole('heading', { name: "Dad's Recipes" }).waitFor();
+    await page.getByText('Your recipe box is empty').waitFor();
+    await shot(page, '02-empty-library');
+  });
+  await step('add hub shows all the ways to add', page, async () => {
+    await page.click('.top-nav >> text=Add recipe');
+    for (const t of ['Paste a link', 'Take a photo', 'Choose photos', 'Paste text', 'Type it in']) await page.locator('.add-option strong', { hasText: t }).waitFor();
+    await shot(page, '03-add-hub');
+  });
+  await step('paste a link → review → save', page, async () => {
+    await page.click('text=Paste a link');
+    await page.fill('#url', `Check out this chili! ${FIX}/chili?utm=1`);
+    await page.click('button[type=submit]');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 15000 });
+    assert.equal(await page.inputValue('#title'), "World's Best Chili");
+    assert.match(await page.inputValue('#ingredients'), /2 lb ground beef/);
+    assert.equal(await page.inputValue('#prep'), '20');
+    // "Main Dish" from the site is matched to the "Main Dishes" category.
+    assert.equal(await page.locator('#cats .chip.on').count(), 1);
+    assert.match(await page.locator('#cats .chip.on').innerText(), /Main Dishes/);
+    assert.ok(!(await page.content()).includes('SUBSCRIBE'));
+    await shot(page, '04-review-import');
+    await page.click('#save');
+    await page.waitForURL(/\/recipe\/\d+$/);
+    await page.getByRole('heading', { name: "World's Best Chili" }).waitFor();
+    // The photo was copied to our server.
+    const src = await page.locator('.recipe-hero img').getAttribute('src');
+    assert.match(src, /^\/images\//);
+    await shot(page, '05-recipe-page');
+  });
+  await step('rate, favorite, scale, check off', page, async () => {
+    await page.locator('#stars button').nth(4).click();
+    await toast(page, 'Rated 5 stars');
+    await page.click('#fav');
+    await page.locator('#fav', { hasText: 'Favorite' }).waitFor();
+    await page.click('.scaler button:has-text("2×")');
+    await page.locator('.ing-list', { hasText: '4 lb ground beef' }).waitFor();
+    await page.locator('.ing-list', { hasText: '3 tablespoons chili powder' }).waitFor();
+    await page.locator('.fact', { hasText: '12' }).waitFor(); // servings doubled
+    await page.locator('.ing-list input[type=checkbox]').first().check();
+    await page.locator('.step-list li.step').first().click();
+    assert.ok(await page.locator('.step-list li.step').first().evaluate((el) => el.classList.contains('done')));
+  });
+  await step('notes autosave and survive reload', page, async () => {
+    await page.fill('#notes', 'Add a square of dark chocolate at the end.');
+    await page.locator('#note-state', { hasText: 'Saved' }).waitFor({ timeout: 5000 });
+    await page.reload();
+    assert.equal(await page.inputValue('#notes'), 'Add a square of dark chocolate at the end.');
+    // Scale and check-offs remembered during the session.
+    await page.locator('.ing-list', { hasText: '4 lb ground beef' }).waitFor();
+    assert.ok(await page.locator('.ing-list input[type=checkbox]').first().isChecked());
+  });
+  await step('cooking journal entry', page, async () => {
+    await page.click('#made');
+    await page.locator('#cook-stars button').nth(3).click();
+    await page.fill('#cook-note', 'Kids loved it. Use less salt.');
+    await page.click('.modal button[type=submit]');
+    await toast(page, 'cooking journal');
+    await page.locator('.journal-entry', { hasText: 'Kids loved it' }).waitFor();
+    await page.getByText('Made 1 time').waitFor();
+  });
+  await step('add ingredients to shopping list', page, async () => {
+    await page.click('#shop');
+    await page.locator('.modal input[type=checkbox]').nth(4).uncheck(); // already have salt
+    await page.click('.modal [data-add]');
+    await toast(page, 'Added 4 items');
+    await page.click('.top-nav >> text=Shopping list');
+    await page.locator('.shop-group', { hasText: "World's Best Chili" }).waitFor();
+    assert.equal(await page.locator('.shop-list li').count(), 4);
+    await page.locator('.shop-list', { hasText: '4 lb ground beef' }).waitFor(); // scaled amount
+    await page.fill('#new', 'milk, eggs');
+    await page.click('#add button[type=submit]');
+    await page.locator('.shop-group', { hasText: 'Other items' }).waitFor();
+    await page.locator('.shop-list input[type=checkbox]').first().check();
+    await page.getByText('In the cart (1)').waitFor();
+    await shot(page, '06-shopping-list');
+    await page.click('#clear-done');
+    await page.waitForFunction(() => document.querySelectorAll('.shop-list li').length === 5);
+  });
+  await step('tweak the recipe, then view and restore the original', page, async () => {
+    await page.goto(BASE + '/');
+    await page.click('.recipe-card');
+    await page.click('text=Edit');
+    await page.waitForURL(/\/edit$/);
+    await page.fill('#ingredients', '2 lb ground beef\n1 large onion, diced\n2 (15 oz) cans kidney beans\n2 tablespoons chili powder\n1 tsp cumin');
+    await page.click('#save');
+    await toast(page, 'Changes saved');
+    await page.getByText("You've tweaked this recipe").waitFor();
+    await page.click('.tweak-banner >> text=View original');
+    await page.locator('.modal li', { hasText: '1 1/2 tablespoons chili powder' }).waitFor();
+    await shot(page, '07-original-version', false);
+    await page.click('.modal [data-restore]');
+    await page.click('.modal-backdrop:last-child [data-yes]');
+    await toast(page, 'Original restored');
+    assert.equal(await page.getByText("You've tweaked this recipe").count(), 0);
+    await page.locator('#notes').waitFor();
+    assert.equal(await page.inputValue('#notes'), 'Add a square of dark chocolate at the end.');
+  });
+  await step('unsaved changes are protected', page, async () => {
+    await page.click('text=Edit');
+    await page.fill('#title', 'Changed my mind');
+    await page.click('.top-nav >> text=Recipes');
+    await page.getByRole('heading', { name: 'Discard your changes?' }).waitFor();
+    await page.click('.modal [data-no]'); // keep editing
+    assert.equal(await page.inputValue('#title'), 'Changed my mind');
+    await page.click('#cancel');
+    await page.click('.modal [data-yes]');
+    await page.getByRole('heading', { name: "World's Best Chili" }).waitFor();
+  });
+  await step('make a copy to tweak', page, async () => {
+    await page.click('#more');
+    await page.click('[data-act=copy]');
+    await page.waitForURL(/\/edit$/);
+    assert.equal(await page.inputValue('#title'), "World's Best Chili (my version)");
+    await page.fill('#title', 'Turkey Chili');
+    await page.click('#save');
+    await page.getByRole('heading', { name: 'Turkey Chili' }).waitFor();
+  });
+  await step('cooking mode walks through the steps', page, async () => {
+    await page.click('text=Start cooking');
+    await page.locator('.cook-mode').waitFor();
+    await page.getByText('Step 1 of 3').waitFor();
+    await shot(page, '08-cook-mode', false);
+    await page.click('[data-next]');
+    await page.getByText('Step 2 of 3').waitFor();
+    await page.click('[data-ings]');
+    await page.locator('.cook-ings', { hasText: 'ground beef' }).waitFor();
+    await page.click('.cook-ings [data-x]');
+    await page.keyboard.press('ArrowRight');
+    await page.getByText('Step 3 of 3').waitFor();
+    await page.click('.cook-foot [data-close]');
+    await page.waitForURL(/\/recipe\/\d+$/);
+    assert.equal(await page.locator('.cook-mode').count(), 0);
+  });
+  await step('delete a recipe', page, async () => {
+    await page.click('#more');
+    await page.click('[data-act=delete]');
+    await page.click('.modal [data-yes]');
+    await toast(page, 'Recipe deleted');
+    await page.waitForURL(BASE + '/');
+    assert.equal(await page.locator('.recipe-card').count(), 1);
+  });
+  await step('type a recipe in by hand (with validation)', page, async () => {
+    await page.click('.top-nav >> text=Add recipe');
+    await page.click('text=Type it in');
+    await page.click('#save');
+    await page.locator('.error-box', { hasText: 'give the recipe a name' }).waitFor();
+    await page.fill('#title', "Mom's Apple Pie");
+    await page.fill('#servings', '8');
+    await page.fill('#ingredients', 'For the crust:\n2 1/2 cups flour\n1 cup butter\nFor the filling:\n6 apples\n3/4 cup sugar');
+    await page.fill('#instructions', 'Make the crust.\nFill it.\nBake at 375°F for 50 minutes.');
+    await page.click('#cats .chip:has-text("Desserts")');
+    await page.click('#new-cat');
+    await page.fill('#prompt-input', 'Holidays');
+    await page.click('.modal button[type=submit]');
+    await page.locator('#cats .chip.on', { hasText: 'Holidays' }).waitFor();
+    await page.click('#save');
+    await page.getByRole('heading', { name: "Mom's Apple Pie" }).waitFor();
+    await page.locator('.list-heading', { hasText: 'For the crust' }).waitFor();
+    await page.locator('.tag', { hasText: 'Holidays' }).waitFor();
+    // Step numbering skips headings.
+    const nums = await page.locator('.step-list li.step').count();
+    assert.equal(nums, 3);
+  });
+  await step('paste text import', page, async () => {
+    await page.click('.top-nav >> text=Add recipe');
+    await page.click('text=Paste text');
+    await page.fill('#text', "Aunt Sue's Lemonade\nServes 6\n\nIngredients\n6 lemons\n1 cup sugar\n6 cups water\n\nDirections\n1. Juice the lemons.\n2. Stir everything together and chill.");
+    await page.click('button[type=submit]');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor();
+    assert.equal(await page.inputValue('#title'), "Aunt Sue's Lemonade");
+    assert.equal(await page.inputValue('#servings'), '6');
+    await page.click('#save');
+    await page.getByRole('heading', { name: "Aunt Sue's Lemonade" }).waitFor();
+  });
+  await step('leaving an unsaved import asks first', page, async () => {
+    await page.click('.top-nav >> text=Add recipe');
+    await page.click('text=Paste text');
+    await page.fill('#text', 'Toast\nIngredients\n1 slice bread\nDirections\nToast it.');
+    await page.click('button[type=submit]');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor();
+    await page.goBack();
+    await page.getByRole('heading', { name: 'Leave without saving?' }).waitFor();
+    // "Keep editing" stays put.
+    await page.click('.modal [data-no]');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor();
+    assert.match(page.url(), /\/new$/);
+    await page.goBack();
+    await page.click('.modal [data-yes]');
+    await page.waitForURL(/\/add$/);
+    await page.getByRole('heading', { name: 'Add a recipe' }).waitFor();
+  });
+  await step('library search, filters and sorting', page, async () => {
+    await page.click('.top-nav >> text=Recipes');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 3);
+    await shot(page, '09-library');
+    await page.fill('#q', 'lemons');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 1);
+    await page.locator('.recipe-card', { hasText: 'Lemonade' }).waitFor();
+    await page.fill('#q', 'zzzz');
+    await page.getByText('No matches').waitFor();
+    await page.click('#clear');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 3);
+    await page.click('.chip:has-text("Favorites")');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 1);
+    await page.click('.chip:has-text("Desserts")');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 1);
+    await page.locator('.recipe-card', { hasText: 'Apple Pie' }).waitFor();
+    await page.click('.chip:has-text("All")');
+    await page.selectOption('#sort', 'az');
+    await page.waitForFunction(() => document.querySelector('.recipe-card h3')?.textContent.startsWith('Aunt'));
+    await page.selectOption('#sort', 'rating');
+    await page.waitForFunction(() => document.querySelector('.recipe-card h3')?.textContent.includes('Chili'));
+  });
+  await step('category tag links filter the library', page, async () => {
+    await page.click('.recipe-card:has-text("Apple Pie")');
+    await page.click('.tag:has-text("Holidays")');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 1);
+    await page.locator('.chip.on', { hasText: 'Holidays' }).waitFor();
+  });
+  await step('manage categories', page, async () => {
+    await page.click('text=Categories');
+    await page.getByRole('heading', { name: 'Categories' }).waitFor();
+    await page.click('[aria-label="Rename Holidays"]');
+    await page.fill('#prompt-input', 'Holiday Baking');
+    await page.click('.modal button[type=submit]');
+    await page.locator('.cat-list', { hasText: 'Holiday Baking' }).waitFor();
+    await page.click('[aria-label="Delete Holiday Baking"]');
+    await page.getByText('will not be deleted').waitFor();
+    await page.click('.modal [data-yes]');
+    await page.waitForFunction(() => !document.querySelector('.cat-list').textContent.includes('Holiday Baking'));
+    await shot(page, '10-categories');
+  });
+  await step('account: rename, change password, backup download', page, async () => {
+    await page.click('.top-nav >> text=Account');
+    await page.fill('#name', 'Papa Joe');
+    await page.click('#profile button[type=submit]');
+    await toast(page, 'Saved');
+    await page.fill('#cur', 'grillmaster');
+    await page.fill('#new', 'smokehouse1');
+    await page.click('#pw button[type=submit]');
+    await toast(page, 'Password changed');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('text=Download backup')]);
+    const file = await download.path();
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(data.recipes.length, 3);
+    fs.copyFileSync(file, path.join(dataDir, 'backup.json'));
+    await shot(page, '11-account');
+  });
+  await step('log out and back in; everything is still there', page, async () => {
+    await page.click('#logout');
+    await page.waitForURL(/\/login/);
+    await page.fill('#email', 'dad@example.com');
+    await page.fill('#password', 'smokehouse1');
+    await page.click('button[type=submit]');
+    await page.getByRole('heading', { name: "Papa's Recipes" }).waitFor();
+    assert.equal(await page.locator('.recipe-card').count(), 3);
+  });
+  await step('a deep link while logged out returns there after login', page, async () => {
+    const id = (await page.locator('.recipe-card').first().getAttribute('href')).split('/').pop();
+    await page.click('.top-nav >> text=Account');
+    await page.click('#logout');
+    await page.waitForURL(/\/login/);
+    await page.goto(`${BASE}/recipe/${id}`);
+    await page.waitForURL(/\/login\?next=/);
+    await page.fill('#email', 'dad@example.com');
+    await page.fill('#password', 'smokehouse1');
+    await page.click('button[type=submit]');
+    await page.waitForURL(new RegExp(`/recipe/${id}$`));
+  });
+  await step('print view hides buttons', page, async () => {
+    await page.emulateMedia({ media: 'print' });
+    assert.equal(await page.locator('.action-row').isVisible(), false);
+    await shot(page, '12-print');
+    await page.emulateMedia({ media: 'screen' });
+  });
+  await step('bookmark button saves a page from the browser', page, async () => {
+    await page.click('.top-nav >> text=Add recipe');
+    const href = await page.locator('.bookmarklet').getAttribute('href');
+    const recipeTab = await page.context().newPage();
+    await recipeTab.goto(`${FIX}/chili`);
+    const [popup] = await Promise.all([
+      page.context().waitForEvent('page'),
+      recipeTab.evaluate((code) => { (0, eval)(decodeURIComponent(code.replace(/^javascript:/, ''))); }, href),
+    ]);
+    await popup.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 15000 });
+    assert.equal(await popup.inputValue('#title'), "World's Best Chili");
+    await popup.close();
+    await recipeTab.close();
+  });
+  await page.context().close();
+}
+
+// =====================================================================
+console.log('\nScenario 2: on a phone, scanning a recipe card');
+{
+  const iphone = devices['iPhone 13'];
+  const page = await newPage('phone', { viewport: iphone.viewport, userAgent: iphone.userAgent, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await step('sign up on a phone', page, async () => {
+    await page.goto(BASE + '/signup');
+    await shot(page, '20-phone-signup');
+    await page.fill('#name', 'Uncle Bob');
+    await page.fill('#email', 'bob@example.com');
+    await page.fill('#password', 'bobspassword');
+    await page.click('button[type=submit]');
+    await page.getByText('Your recipe box is empty').waitFor();
+    assert.ok(await page.locator('#tabbar').isVisible(), 'bottom tab bar visible');
+    assert.equal(await page.locator('#top-nav').isVisible(), false);
+    await shot(page, '21-phone-empty');
+  });
+  await step('choose a photo of a recipe card and read it', page, async () => {
+    await page.click('.tabbar >> text=Add');
+    await shot(page, '22-phone-add');
+    await page.locator('input[aria-label="Choose photos"]').setInputFiles('test/fixtures/recipe-photo.jpg');
+    await page.waitForURL(/\/add\/photo$/);
+    await page.locator('.photo-strip .ph').waitFor();
+    await shot(page, '23-phone-photo-picked');
+    await page.click('#read');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 90000 });
+    assert.equal(await page.inputValue('#title'), 'Chewy Oatmeal Cookies');
+    const ings = (await page.inputValue('#ingredients')).split('\n');
+    assert.equal(ings.length, 8, ings.join(' | '));
+    assert.equal(await page.inputValue('#servings'), '24 cookies');
+    await page.locator('.scan-thumbs img').waitFor();
+    await shot(page, '24-phone-review-scan');
+    await page.click('#use-scan');
+    await page.click('#cats .chip:has-text("Desserts")');
+    await page.click('#save');
+    await page.getByRole('heading', { name: 'Chewy Oatmeal Cookies' }).waitFor();
+    await page.getByRole('heading', { name: 'Original photo' }).waitFor();
+    await shot(page, '25-phone-recipe');
+  });
+  await step('save a handwritten card as a photo only', page, async () => {
+    await page.click('.tabbar >> text=Add');
+    await page.locator('input[aria-label="Choose photos"]').setInputFiles('test/fixtures/recipe-card.png');
+    await page.click('#keep');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 20000 });
+    await page.getByText('Your photo is saved with this recipe').waitFor();
+    await page.fill('#title', "Grandma's Biscuits");
+    await page.click('#save');
+    await page.getByRole('heading', { name: "Grandma's Biscuits" }).waitFor();
+    await page.locator('[data-scan]').click();
+    await page.locator('.lightbox img').waitFor();
+    await page.click('.modal [data-close]');
+  });
+  await step('phone library and cook mode look right', page, async () => {
+    await page.click('.tabbar >> text=Recipes');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 2);
+    await shot(page, '26-phone-library');
+    await page.click('.recipe-card:has-text("Oatmeal")');
+    await page.click('text=Start cooking');
+    await page.getByText('Step 1 of 4').waitFor();
+    await shot(page, '27-phone-cook', false);
+    // Swipe left to go to the next step.
+    const box = await page.locator('.cook-body').boundingBox();
+    await page.dispatchEvent('.cook-mode', 'touchstart', { touches: [{ identifier: 1, clientX: box.x + 300, clientY: box.y + 100 }], changedTouches: [{ identifier: 1, clientX: box.x + 300, clientY: box.y + 100 }] }).catch(() => {});
+    await page.click('[data-next]');
+    await page.getByText('Step 2 of 4').waitFor();
+    await page.goBack(); // phone back button closes cook mode
+    await page.waitForURL(/\/recipe\/\d+$/);
+    await page.waitForFunction(() => !document.querySelector('.cook-mode'));
+  });
+  await step('share target opens the link importer', page, async () => {
+    await page.goto(`${BASE}/share?title=Chili&text=${encodeURIComponent(`Look at this ${FIX}/chili`)}`);
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor({ timeout: 15000 });
+    await shot(page, '28-phone-share-import');
+  });
+  await step('restore a backup into a second account', page, async () => {
+    // Leave the unsaved import without saving.
+    await page.click('.tabbar >> text=Account');
+    await page.click('.modal [data-yes]');
+    await page.locator('#restore').setInputFiles(path.join(dataDir, 'backup.json'));
+    await toast(page, 'Restored 3 recipes');
+    await page.click('.tabbar >> text=Recipes');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 5);
+  });
+  await step("someone else's recipe link shows a not-found message", page, async () => {
+    await page.goto(`${BASE}/recipe/1`);
+    await page.getByText("We couldn’t find that page").waitFor();
+  });
+  await page.context().close();
+}
+
+// =====================================================================
+console.log('\nScenario 3: tablet and edge cases');
+{
+  const page = await newPage('tablet', { viewport: { width: 820, height: 1180 } });
+  await step('tablet layout signup + blocked site message', page, async () => {
+    await page.goto(BASE + '/signup');
+    await page.fill('#name', 'Tab');
+    await page.fill('#email', 'tab@example.com');
+    await page.fill('#password', 'tabletpass');
+    await page.click('button[type=submit]');
+    await page.getByText('Your recipe box is empty').waitFor();
+    await page.goto(BASE + '/add/link');
+    await page.fill('#url', `${FIX}/nothing-here`);
+    await page.click('button[type=submit]');
+    await page.locator('.error-box', { hasText: 'error (404)' }).waitFor();
+    await page.locator('.error-box >> text=Paste text instead').waitFor();
+    await shot(page, '30-tablet-link-error');
+  });
+  await step('session expiry sends you to login', page, async () => {
+    await page.context().clearCookies();
+    await page.goto(BASE + '/shopping');
+    await page.waitForURL(/\/login/);
+  });
+  await page.context().close();
+}
+
+await browser.close();
+server.close();
+fixtures.close();
+await shutdownOcr();
+app.locals.db.close();
+
+console.log(`\n${passed} steps passed, ${problems.length} problem(s)`);
+for (const p of problems) console.log('  - ' + p);
+console.log(`Screenshots: ${SHOTS}`);
+process.exit(problems.length ? 1 : 0);

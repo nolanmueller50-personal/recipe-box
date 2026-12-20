@@ -1,0 +1,308 @@
+import { api, esc, toast, shrinkImage } from '../ui.js';
+import { icon } from '../icons.js';
+import { state } from '../state.js';
+import { navigate } from '../app.js';
+
+// Photos picked on the hub page are handed to the photo page through here.
+let pendingFiles = [];
+
+export function renderAdd({ app }) {
+  document.title = 'Add a recipe · Recipe Box';
+  // Opens Recipe Box in a new tab and hands it the page the user is looking at.
+  const o = location.origin;
+  const bookmarklet = `javascript:(()=>{const m={type:'recipe-box-page',url:location.href,html:document.documentElement.outerHTML};const w=window.open('${o}/add/page','_blank');if(!w){alert('Please allow pop-ups for this site to save recipes.');return}let n=0;const t=setInterval(()=>{w.postMessage(m,'${o}');if(++n>60)clearInterval(t)},250);addEventListener('message',e=>{if(e.origin==='${o}'&&e.data==='recipe-box-got-it')clearInterval(t)})})()`;
+  app.className = '';
+  app.innerHTML = `
+    <div class="page-head"><h1>Add a recipe</h1></div>
+    <p class="muted" style="margin-top:-8px">Pick how you found it. You'll get a chance to check and edit everything before it's saved.</p>
+    <div class="add-options">
+      <a class="add-option" href="/add/link" data-link>
+        <span class="oicon">${icon('link')}</span>
+        <div><strong>Paste a link</strong><span>From any recipe website. We skip the ads and stories.</span></div>
+      </a>
+      <label class="add-option">
+        <span class="oicon">${icon('camera')}</span>
+        <div><strong>Take a photo</strong><span>Of a cookbook page, magazine or recipe card.</span></div>
+        <input type="file" accept="image/*" capture="environment" data-pick aria-label="Take a photo">
+      </label>
+      <label class="add-option">
+        <span class="oicon">${icon('image')}</span>
+        <div><strong>Choose photos</strong><span>From your photo library or screenshots. Pick several for multi-page recipes.</span></div>
+        <input type="file" accept="image/*" multiple data-pick aria-label="Choose photos">
+      </label>
+      <a class="add-option" href="/add/text" data-link>
+        <span class="oicon">${icon('clipboard')}</span>
+        <div><strong>Paste text</strong><span>From an email, text message, Facebook post or document.</span></div>
+      </a>
+      <a class="add-option" href="/add/manual" data-link>
+        <span class="oicon">${icon('pencil')}</span>
+        <div><strong>Type it in</strong><span>Start with a blank recipe card.</span></div>
+      </a>
+      <a class="add-option" href="/account#backup" data-link>
+        <span class="oicon">${icon('upload')}</span>
+        <div><strong>Restore a backup</strong><span>Bring in recipes from a Recipe Box backup file.</span></div>
+      </a>
+    </div>
+
+    <div class="more-ways">
+      <h2>Even faster ways</h2>
+      <details>
+        <summary>${icon('phone', 'style="width:20px;height:20px;vertical-align:-4px"')} Save from your phone's Share button</summary>
+        <p>Add Recipe Box to your home screen, then when you're looking at a recipe in Safari, Chrome, Facebook or Pinterest, tap <strong>Share</strong> and choose Recipe Box.</p>
+        <p><strong>iPhone:</strong> open this site in Safari, tap the Share button, then <em>Add to Home Screen</em>. iPhones don't let websites appear in the Share menu, so on iPhone tap <em>Copy</em> on the recipe page instead and use <a href="/add/link" data-link>Paste a link</a>.</p>
+        <p><strong>Android:</strong> open this site in Chrome, tap the ⋮ menu, then <em>Add to Home screen</em> (or <em>Install app</em>). Recipe Box will then show up when you tap Share on any recipe.</p>
+      </details>
+      <details>
+        <summary>${icon('bookmark', 'style="width:20px;height:20px;vertical-align:-4px"')} One-click button for your computer's browser</summary>
+        <p>Drag this button up to your browser's bookmarks bar. When you're on a recipe page, click it to save the recipe here. It works even on sites that block the "Paste a link" option, because it reads the page you already have open.</p>
+        <p><a class="bookmarklet" href="${esc(bookmarklet)}" onclick="event.preventDefault();alert('Drag this button to your bookmarks bar instead of clicking it.')">+ Save to Recipe Box</a></p>
+      </details>
+    </div>
+  `;
+  app.querySelectorAll('input[data-pick]').forEach((input) => {
+    input.onchange = () => {
+      if (!input.files.length) return;
+      pendingFiles = [...input.files];
+      navigate('/add/photo');
+    };
+  });
+}
+
+// ---------------- link ----------------
+export function renderAddLink({ app, query, isCurrent }) {
+  document.title = 'Paste a link · Recipe Box';
+  app.className = 'narrow';
+  const initial = query.get('url') || '';
+  app.innerHTML = `
+    <a class="back-link" href="/add" data-link>${icon('back')} Add a recipe</a>
+    <div class="card" id="box">
+      <h1>Paste a recipe link</h1>
+      <p class="muted">Copy the web address of any recipe page and paste it below. We'll pull out just the ingredients and instructions.</p>
+      <form id="f" novalidate>
+        <div class="error-box" hidden></div>
+        <div class="field">
+          <label for="url">Recipe link</label>
+          <input id="url" type="text" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://www.example.com/best-chili-recipe" value="${esc(initial)}" autocomplete="off" required>
+        </div>
+        <div class="row">
+          <button class="btn primary" type="submit">${icon('download')} Get recipe</button>
+          ${navigator.clipboard?.readText ? `<button class="btn" type="button" id="paste">${icon('clipboard')} Paste from clipboard</button>` : ''}
+        </div>
+      </form>
+    </div>`;
+  const form = app.querySelector('#f');
+  const err = form.querySelector('.error-box');
+  const input = form.querySelector('#url');
+  form.querySelector('#paste')?.addEventListener('click', async () => {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t) input.value = t.trim();
+      input.focus();
+    } catch {
+      toast('Your browser blocked reading the clipboard. Tap the box and paste instead.');
+      input.focus();
+    }
+  });
+
+  const run = async () => {
+    const url = input.value.trim();
+    if (!url) { input.focus(); return; }
+    err.hidden = true;
+    const box = app.querySelector('#box');
+    const saved = box.innerHTML;
+    box.innerHTML = `<div class="working"><div class="spinner"></div><h2>Getting the recipe…</h2><p>Visiting the page and skipping the ads.</p></div>`;
+    try {
+      const { draft } = await api('/api/import/url', { method: 'POST', body: { url } });
+      if (!isCurrent()) return;
+      state.draft = draft;
+      navigate('/new', { replace: true });
+    } catch (e) {
+      if (!isCurrent()) return;
+      box.innerHTML = saved;
+      renderAddLinkErrors(app, e.message, url);
+    }
+  };
+  form.onsubmit = (e) => { e.preventDefault(); run(); };
+  if (initial && query.get('auto') === '1') run();
+  else input.focus();
+}
+
+function renderAddLinkErrors(app, message, url) {
+  const form = app.querySelector('#f');
+  form.querySelector('#url').value = url;
+  const err = form.querySelector('.error-box');
+  err.innerHTML = `${esc(message)}<div class="row mt"><a class="btn small" href="/add/text" data-link>${icon('clipboard')} Paste text instead</a></div>`;
+  err.hidden = false;
+  form.onsubmit = (e) => { e.preventDefault(); navigate('/add/link?auto=1&url=' + encodeURIComponent(form.querySelector('#url').value), { replace: true }); };
+  form.querySelector('#paste')?.addEventListener('click', async () => {
+    try { form.querySelector('#url').value = (await navigator.clipboard.readText()).trim(); } catch { /* ignore */ }
+  });
+}
+
+// ---------------- photo ----------------
+export function renderAddPhoto({ app, isCurrent }) {
+  document.title = 'Scan a recipe · Recipe Box';
+  app.className = 'narrow';
+  let files = pendingFiles;
+  pendingFiles = [];
+  const urls = new Map();
+  const urlFor = (f) => {
+    if (!urls.has(f)) urls.set(f, URL.createObjectURL(f));
+    return urls.get(f);
+  };
+
+  app.innerHTML = `
+    <a class="back-link" href="/add" data-link>${icon('back')} Add a recipe</a>
+    <div class="card" id="box"></div>`;
+  const box = app.querySelector('#box');
+
+  const draw = (error = '') => {
+    box.innerHTML = `
+      <h1>Scan a recipe</h1>
+      <p class="muted">Take a clear, well-lit photo straight above the page. If the recipe continues on another page, add more photos in order.</p>
+      ${state.config.aiEnabled ? '' : `<div class="notice info">${icon('info')}<div>Printed recipes read best. Handwritten cards are hard for the scanner, but you can still save the photo and type the recipe in.</div></div>`}
+      ${error ? `<div class="error-box">${esc(error)}</div>` : ''}
+      <div class="photo-strip">
+        ${files.map((f, i) => `<div class="ph"><img src="${urlFor(f)}" alt="Page ${i + 1}"><span class="num">Page ${i + 1}</span><button type="button" data-rm="${i}" aria-label="Remove page ${i + 1}">${icon('x')}</button></div>`).join('')}
+        <label class="add-more">${icon('camera', 'style="width:28px;height:28px"')}<span>${files.length ? 'Take another' : 'Take photo'}</span><input type="file" accept="image/*" capture="environment" data-add></label>
+        <label class="add-more">${icon('image', 'style="width:28px;height:28px"')}<span>${files.length ? 'Add from library' : 'Choose photos'}</span><input type="file" accept="image/*" multiple data-add></label>
+      </div>
+      <div class="row">
+        <button class="btn primary" id="read" ${files.length ? '' : 'disabled'}>${icon('check')} Read the recipe</button>
+        <button class="btn" id="keep" ${files.length ? '' : 'disabled'} title="For handwritten cards">${icon('image')} Save photo &amp; type it myself</button>
+      </div>`;
+    box.querySelectorAll('[data-rm]').forEach((b) => {
+      b.onclick = () => { files.splice(Number(b.dataset.rm), 1); draw(); };
+    });
+    box.querySelectorAll('input[data-add]').forEach((input) => {
+      input.onchange = () => {
+        const added = [...input.files];
+        if (files.length + added.length > 8) toast('You can scan up to 8 pages at a time.', { error: true });
+        files = files.concat(added).slice(0, 8);
+        draw();
+      };
+    });
+    box.querySelector('#read').onclick = () => process(true);
+    box.querySelector('#keep').onclick = () => process(false);
+  };
+
+  const process = async (read) => {
+    box.innerHTML = `<div class="working"><div class="spinner"></div><h2>${read ? 'Reading your recipe…' : 'Saving your photo…'}</h2>
+      <p id="stage">Preparing photo${files.length > 1 ? 's' : ''}…</p>${read ? '<p class="hint">This can take up to a minute.</p>' : ''}</div>`;
+    const stage = box.querySelector('#stage');
+    try {
+      const blobs = [];
+      for (const f of files) blobs.push(await shrinkImage(f, 2200, 0.88));
+      if (!isCurrent()) return;
+      stage.textContent = read ? 'Uploading and reading the text…' : 'Uploading…';
+      if (read) {
+        const form = new FormData();
+        blobs.forEach((b, i) => form.append('images', b, `page-${i + 1}.jpg`));
+        const res = await api('/api/import/photos', { method: 'POST', form });
+        if (!isCurrent()) return;
+        state.draft = { ...res.draft, ocr_text: res.ocr_text, warning: res.warning };
+      } else {
+        const scans = [];
+        for (const b of blobs) {
+          const form = new FormData();
+          form.append('image', b, 'photo.jpg');
+          scans.push((await api('/api/uploads', { method: 'POST', form })).path);
+        }
+        if (!isCurrent()) return;
+        state.draft = {
+          title: '', ingredients: [], instructions: [], scans, source_type: 'photo',
+          warning: 'Your photo is saved with this recipe. Type in the title and anything else you want to be able to search for.',
+        };
+      }
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      navigate('/new', { replace: true });
+    } catch (e) {
+      if (!isCurrent()) return;
+      draw(e.message);
+    }
+  };
+  draw();
+}
+
+// ---------------- text ----------------
+export function renderAddText({ app, query, isCurrent }) {
+  document.title = 'Paste text · Recipe Box';
+  app.className = 'narrow';
+  app.innerHTML = `
+    <a class="back-link" href="/add" data-link>${icon('back')} Add a recipe</a>
+    <form class="card" id="f">
+      <h1>Paste recipe text</h1>
+      <p class="muted">Copy the recipe from anywhere (an email, a text, a Facebook post, a Word document) and paste it here. We'll sort out the title, ingredients and steps.</p>
+      <div class="error-box" hidden></div>
+      <div class="field">
+        <label for="text">Recipe text</label>
+        <textarea id="text" rows="14" placeholder="Grandma's Banana Bread&#10;&#10;Ingredients&#10;3 ripe bananas&#10;1/3 cup melted butter&#10;…&#10;&#10;Instructions&#10;1. Preheat oven to 350°F…">${esc(query.get('text') || '')}</textarea>
+      </div>
+      <button class="btn primary" type="submit">${icon('check')} Organize recipe</button>
+    </form>`;
+  const form = app.querySelector('#f');
+  const err = form.querySelector('.error-box');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const text = form.querySelector('#text').value;
+    if (!text.trim()) { form.querySelector('#text').focus(); return; }
+    const btn = form.querySelector('button[type=submit]');
+    btn.classList.add('loading');
+    err.hidden = true;
+    try {
+      const { draft } = await api('/api/import/text', { method: 'POST', body: { text } });
+      if (!isCurrent()) return;
+      state.draft = draft;
+      navigate('/new', { replace: true });
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+      btn.classList.remove('loading');
+    }
+  };
+  form.querySelector('#text').focus();
+}
+
+// ---------------- page sent by the bookmark button ----------------
+export function renderAddPage({ app, isCurrent }) {
+  document.title = 'Saving recipe · Recipe Box';
+  app.className = 'narrow';
+  app.innerHTML = `<div class="card" id="box"><div class="working"><div class="spinner"></div><h2>Getting the recipe…</h2><p>Reading the page you were on.</p></div></div>`;
+  const box = app.querySelector('#box');
+  let handled = false;
+  const fail = (msg) => {
+    box.innerHTML = `<h1>Couldn't save that page</h1><div class="error-box">${esc(msg)}</div>
+      <div class="row"><a class="btn primary" href="/add/text" data-link>${icon('clipboard')} Paste text instead</a><a class="btn" href="/add" data-link>Other ways to add</a></div>`;
+  };
+  const onMessage = async (e) => {
+    const d = e.data;
+    if (handled || !d || d.type !== 'recipe-box-page' || typeof d.html !== 'string' || typeof d.url !== 'string') return;
+    handled = true;
+    window.removeEventListener('message', onMessage);
+    try { e.source?.postMessage('recipe-box-got-it', e.origin); } catch { /* ignore */ }
+    try {
+      const { draft } = await api('/api/import/html', { method: 'POST', body: { url: d.url, html: d.html } });
+      if (!isCurrent()) return;
+      state.draft = draft;
+      navigate('/new', { replace: true });
+    } catch (ex) {
+      if (isCurrent()) fail(ex.message);
+    }
+  };
+  window.addEventListener('message', onMessage);
+  setTimeout(() => {
+    if (!handled && isCurrent()) {
+      window.removeEventListener('message', onMessage);
+      fail('No recipe page was received. Use the "Save to Recipe Box" bookmark button while you are on a recipe page.');
+    }
+  }, 20000);
+}
+
+// ---------------- share target ----------------
+export function renderShare({ query }) {
+  const all = [query.get('url'), query.get('text'), query.get('title')].filter(Boolean).join(' ');
+  const m = all.match(/https?:\/\/[^\s<>"']+/i);
+  if (m) return navigate('/add/link?auto=1&url=' + encodeURIComponent(m[0]), { replace: true });
+  if (all.trim()) return navigate('/add/text?text=' + encodeURIComponent(all), { replace: true });
+  return navigate('/add', { replace: true });
+}

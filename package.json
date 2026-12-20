@@ -1,0 +1,29 @@
+{
+  "name": "recipe-box",
+  "version": "1.0.0",
+  "description": "Save, scan and organize recipes",
+  "scripts": {
+    "test": "node --test --test-reporter=spec test/",
+    "start": "node server/index.js",
+    "e2e": "node e2e/run.js",
+    "reset-password": "node scripts/reset-password.js"
+  },
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "bcryptjs": "^3.0.3",
+    "cheerio": "^1.2.0",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "tesseract.js": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "private": true
+}

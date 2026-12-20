@@ -1,0 +1,218 @@
+// Turn free-form recipe text (pasted, or read from a photo) into a recipe draft.
+// Works for neat recipes ("Ingredients" / "Instructions" headings), for recipes
+// without headings, and for a whole web page that was select-all + copied
+// (it finds the recipe and leaves out the story, comments and nutrition facts).
+import { normalizeFractions, parseDuration, parseQuantity } from '../../public/js/lib/recipe-utils.js';
+
+const TAIL = String.raw`\s*(?:\([^)]{0,40}\))?\s*:?\s*$`;
+const ING_HEAD = new RegExp(String.raw`^\s*(?:ingredients?(?: list)?|what you(?:'|’)?ll need|you(?:'|’)?ll need|you will need|shopping list)` + TAIL, 'i');
+const INS_HEAD = new RegExp(String.raw`^\s*(?:instructions?|directions?|method|preparation|procedure|steps|how to make(?: it)?|to make)` + TAIL, 'i');
+const NOTES_HEAD = new RegExp(String.raw`^\s*(?:notes?|recipe notes?|tips?|cook(?:'|’)?s notes?|variations?)` + TAIL, 'i');
+const SKIP_HEAD = /^\s*(?:nutrition(?:al)?(?: facts| info(?:rmation)?)?|equipment|did you make (?:this|it)|comments?|reviews?|leave a (?:comment|review|reply)|rate this recipe|related recipes|you (?:may|might) also like|more recipes|keyword|course|cuisine|author|calories)\b.*$/i;
+const SERVES = /^\s*(?:serves|servings?|yield|yields|makes)\s*:?\s*(.+)$/i;
+// "Prep time: 15 min", "Cook: 1 hour", "Ready in 30 minutes" (but not a step like "Bake for 10 minutes").
+const TIME = /^\s*(prep|preparation|cook|cooking|bake|baking|total|ready in)(?:\s*time\s*:?|\s*:|(?<=ready in))\s*(.+)$/i;
+const UNITS = /\b(cups?|c\.|tbsps?|tablespoons?|tbs|tsps?|teaspoons?|oz|ounces?|lbs?|pounds?|grams?|g|kg|ml|l|liters?|litres?|pinch|dash|cloves?|cans?|packages?|pkg|sticks?|slices?|quarts?|qt|pints?|pt|gallons?|large|medium|small|whole|bunch|handful)\b/i;
+
+const BULLET = /^\s*(?:[-–—•*·●○▪◦‣⁃▢□☐✓✔]|\[\s?\])\s*/;
+const STEP_NUM = /^\s*(?:step\s*)?(\d{1,2})\s*[.):]\s*(?=\S)/i;
+const STEP_WORD = /^\s*step\s*(\d{1,2})\s*$/i; // "Step 1" on its own line
+
+function cleanLine(line) {
+  return normalizeFractions(line)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function looksLikeIngredient(line) {
+  const t = line.replace(BULLET, '');
+  if (!t || t.length > 90) return false;
+  if (parseQuantity(t)) return true;
+  if (UNITS.test(t) && t.split(' ').length <= 8) return true;
+  if (/^(salt|pepper|salt and pepper|.*to taste)$/i.test(t)) return true;
+  return false;
+}
+
+function looksLikeStep(line) {
+  if (STEP_NUM.test(line)) return true;
+  const words = line.split(' ').length;
+  return words >= 7 && /[a-z]/.test(line);
+}
+
+const stripBullet = (line) => line.replace(BULLET, '').trim();
+
+function mergeSteps(lines) {
+  // Join lines that were wrapped (common with OCR and copy/paste from PDFs).
+  const steps = [];
+  const numbered = lines.some((l) => STEP_NUM.test(l));
+  for (const raw of lines) {
+    if (STEP_WORD.test(raw)) { steps.push(null); continue; } // marks a new step
+    const isNumbered = STEP_NUM.test(raw);
+    const isBullet = BULLET.test(raw);
+    const text = raw.replace(STEP_NUM, '').replace(BULLET, '').trim();
+    if (!text) continue;
+    const prevIdx = steps.length - 1;
+    const prev = steps[prevIdx];
+    if (prev === null) { steps[prevIdx] = text; continue; }
+    const isHeadingLine = /:$/.test(text) && text.length < 50;
+    const continues = prev !== undefined && !isNumbered && !isBullet && !isHeadingLine && !/:$/.test(prev) && (
+      numbered || !/[.!?)]$/.test(prev) || /^[a-z]/.test(text)
+    );
+    if (continues) steps[prevIdx] = prev + ' ' + text;
+    else steps.push(text);
+  }
+  return steps.filter(Boolean);
+}
+
+function setTime(draft, label, value) {
+  const minutes = parseDuration(value);
+  if (!minutes) return false;
+  const l = label.toLowerCase();
+  if (l.startsWith('prep')) draft.prep_minutes ??= minutes;
+  else if (l.startsWith('cook') || l.startsWith('bak')) draft.cook_minutes ??= minutes;
+  else draft.total_minutes ??= minutes;
+  return true;
+}
+
+/** When a page mentions "Ingredients" several times, pick the heading followed by the most ingredient-like lines. */
+function bestIngredientHeading(lines) {
+  let best = -1;
+  let bestScore = 0;
+  lines.forEach((l, i) => {
+    if (!ING_HEAD.test(l)) return;
+    let score = 0;
+    for (let j = i + 1, seen = 0; j < lines.length && seen < 15; j++) {
+      if (!lines[j]) continue;
+      if (INS_HEAD.test(lines[j])) break;
+      seen++;
+      if (looksLikeIngredient(lines[j])) score++;
+    }
+    if (score >= bestScore) { best = i; bestScore = score; } // later wins ties: recipe cards sit below the story
+  });
+  return best;
+}
+
+/** Split "Makes 24 · Prep time: 15 min | Cook: 10 min" into separate lines. */
+function splitMetaLine(line) {
+  const isMeta = (p) => SERVES.test(p) || TIME.test(p);
+  let parts = line.split(/\s+[·•|]\s+/);
+  if (parts.length > 1 && parts.every((p) => p.length < 50) && parts.some(isMeta)) return parts;
+  // Dashes are only treated as separators when two or more parts look like
+  // servings/times, so "Serves 4 - 6" stays together.
+  parts = line.split(/\s+[-–—]\s+/);
+  if (parts.length > 1 && parts.every((p) => p.length < 50) && parts.filter(isMeta).length >= 2) return parts;
+  return [line];
+}
+
+/** Fix common text-recognition mistakes in scanned recipes. */
+export function cleanOcrText(text) {
+  return String(text ?? '')
+    .split('\n')
+    .flatMap((line) => line
+      // Bullets read as stray symbols in the middle of a line: "sugar « 2 eggs"
+      .split(/\s+[«»¢©®•*+o0e]\s+(?=\d)/)
+      // Numbered steps whose number was misread, run into the previous step: "F. o. Cream"
+      .flatMap((l) => l.split(/(?<=[.!?])\s+(?=[oO]\.\s+[A-Z])/)))
+    .map((line) => line
+      // Leading bullet misread as a symbol or letter: "¢ 1 cup", "e 3 cups"
+      .replace(/^\s*[«»¢©®•*+~=_\-–—]{1,2}\s*(?=\S)/, '')
+      .replace(/^\s*[eoc]\s+(?=\d)/i, '')
+      // A step number misread as a letter ("o. Cream..."): keep it marked as a new step.
+      .replace(/^\s*[oO]\.\s+(?=[A-Z])/, '0. ')
+      // "11/2 cups" -> "1 1/2 cups"
+      .replace(/^(\d)(1\/[234]|[23]\/[34])\b/, '$1 $2')
+      // "2eggs" -> "2 eggs"
+      .replace(/^(\d+(?:\/\d+)?)([a-zA-Z]{2,})/, '$1 $2'))
+    .join('\n');
+}
+
+/** Parse plain recipe text into a draft recipe. Pass { ocr: true } for text read from a photo. */
+export function parseRecipeText(input, { ocr = false } = {}) {
+  const draft = {
+    title: '', description: '', image: null, servings: '', prep_minutes: null, cook_minutes: null,
+    total_minutes: null, ingredients: [], instructions: [], notes: '', suggested_categories: [],
+  };
+  const text = ocr ? cleanOcrText(input) : String(input ?? '');
+  const lines = text.replace(/\r/g, '').split('\n').map(cleanLine).flatMap(splitMetaLine);
+
+  const ingStart = bestIngredientHeading(lines);
+  const head = [];
+  const ing = [];
+  const ins = [];
+  const notes = [];
+  let section = 'head';
+  let sawHeadings = false;
+
+  lines.forEach((line, idx) => {
+    if (!line) return;
+    if (ingStart >= 0 && idx < ingStart) {
+      // Everything before the recipe card: keep for title/description, but
+      // still pick up "Servings: 4" style lines.
+      const serves = line.match(SERVES);
+      if (serves && line.length < 60) { draft.servings ||= serves[1].trim(); return; }
+      const time = line.match(TIME);
+      if (time && line.length < 60 && setTime(draft, time[1], time[2])) return;
+      head.push(line);
+      return;
+    }
+    if (idx === ingStart || (ingStart < 0 && ING_HEAD.test(line))) { section = 'ing'; sawHeadings = true; return; }
+    if (section !== 'head' && ING_HEAD.test(line) && section !== 'skip') { section = 'ing'; return; }
+    if (INS_HEAD.test(line)) { section = 'ins'; sawHeadings = true; return; }
+    if (sawHeadings && NOTES_HEAD.test(line)) { section = 'notes'; return; }
+    if (sawHeadings && SKIP_HEAD.test(line) && line.length < 60) { section = 'skip'; return; }
+    if (section === 'skip') return;
+    // "Ingredients: 2 eggs" (heading + content on one line)
+    const inlineIng = line.match(/^\s*ingredients?\s*:\s*(.+)$/i);
+    if (inlineIng) { section = 'ing'; sawHeadings = true; ing.push(inlineIng[1]); return; }
+    const inlineIns = line.match(/^\s*(?:instructions?|directions?|method)\s*:\s*(.+)$/i);
+    if (inlineIns) { section = 'ins'; sawHeadings = true; ins.push(inlineIns[1]); return; }
+
+    const serves = line.match(SERVES);
+    if (serves && line.length < 60) { draft.servings ||= serves[1].trim(); return; }
+    const time = line.match(TIME);
+    if (time && line.length < 60 && setTime(draft, time[1], time[2])) return;
+
+    if (section === 'head') head.push(line);
+    else if (section === 'ing') ing.push(line);
+    else if (section === 'ins') ins.push(line);
+    else if (section === 'notes') notes.push(line);
+  });
+
+  if (!sawHeadings) {
+    // No headings: classify each line by its shape.
+    const rest = head.splice(1);
+    let seenStep = false;
+    for (const line of rest) {
+      if (!seenStep && looksLikeIngredient(line)) ing.push(line);
+      else if (looksLikeStep(line) || seenStep) { seenStep = true; ins.push(line); }
+      else if (!ing.length) head.push(line);
+      else ins.push(line);
+    }
+  }
+
+  // Title: first short line of the header that isn't site chrome.
+  const titleIdx = head.findIndex((l) => l.length <= 100 && /[a-z]/i.test(l) && !/^(jump to|skip to|print|pin|save|home|menu|search)\b/i.test(l));
+  if (titleIdx >= 0) {
+    draft.title = head[titleIdx].replace(/^#+\s*/, '').replace(/[:.]$/, '');
+    head.splice(titleIdx, 1);
+  }
+  // Only keep a short description; long text before the recipe is usually a story.
+  const desc = head.join(' ').trim();
+  draft.description = desc.length <= 300 && head.length <= 3 ? desc : '';
+
+  // Ingredients: one per line. Wrapped lines (no number, start lowercase) join the previous one.
+  for (const raw of ing) {
+    const line = stripBullet(raw);
+    if (!line) continue;
+    const prev = draft.ingredients[draft.ingredients.length - 1];
+    if (prev !== undefined && /^[a-z(]/.test(line) && !parseQuantity(line) && !BULLET.test(raw) && !/:$/.test(prev) && !looksLikeIngredient(line)) {
+      draft.ingredients[draft.ingredients.length - 1] = prev + ' ' + line;
+    } else {
+      draft.ingredients.push(line);
+    }
+  }
+  draft.instructions = mergeSteps(ins);
+  draft.notes = notes.join('\n');
+  return draft;
+}

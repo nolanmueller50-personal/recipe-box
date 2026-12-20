@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Recipe Box</title>
+  <meta name="description" content="Save, scan and organize your recipes.">
+  <meta name="theme-color" content="#faf6f0">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Recipe Box">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="inner">
+      <a class="brand" href="/" data-link>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="4" y="10" width="40" height="32" rx="7" fill="#b9532c"/><rect x="4" y="10" width="40" height="11" rx="5" fill="#973f1f"/><rect x="10" y="5" width="28" height="14" rx="3" fill="#fff" stroke="#e7ddd1"/><path d="M14 10h20M14 14h13" stroke="#b9532c" stroke-width="2" stroke-linecap="round"/><circle cx="24" cy="31" r="4" fill="#faf6f0"/></svg>
+        <span>Recipe Box</span>
+      </a>
+      <nav class="top-nav" id="top-nav" hidden></nav>
+    </div>
+  </header>
+  <main id="app"><div class="loading-page"><div class="spinner"></div></div></main>
+  <nav class="tabbar" id="tabbar" hidden></nav>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <noscript><p style="padding:20px">Recipe Box needs JavaScript turned on.</p></noscript>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
