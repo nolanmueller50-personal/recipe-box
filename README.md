@@ -9,6 +9,7 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - **Take a photo, or choose photos from your library.** Reads printed recipes (multi-page is fine; works best on clear, printed text). The photo is saved with the recipe so you can always look at the original.
 - **Save a photo only.** For handwritten cards: keep the picture and type in the name.
 - **Paste text.** From an email, text, Facebook post, or a whole copied web page (it skips the story, comments and nutrition facts).
+- **Import many files at once.** A whole folder of Google Docs (in Google Drive, right-click the folder → Download, then choose the .zip), Word documents (.docx) or text files. Shows a checklist to review first, skips recipes you already have, and keeps the full text in the notes when a document can't be split into ingredients and steps.
 - **Type it in.**
 - **Phone Share button** (Android, after adding the site to the home screen) and a **"Save to Recipe Box" bookmark button** for computers. The bookmark button also works on sites that block link importing.
 - **Restore a backup.**

@@ -11,6 +11,7 @@ import { renderShopping } from './views/shopping.js';
 import { renderCategories } from './views/categories.js';
 import { renderAccount } from './views/account.js';
 import { renderShared } from './views/shared.js';
+import { renderImportFiles } from './views/import-files.js';
 import { renderFamily, renderFriendBox, renderFriendRecipe } from './views/family.js';
 
 const app = document.getElementById('app');
@@ -29,6 +30,7 @@ const routes = [
   { path: /^\/new$/, view: renderEditor, nav: 'add' },
   { path: /^\/share$/, view: renderShare, nav: 'add' },
   { path: /^\/add\/page$/, view: renderAddPage, nav: 'add' },
+  { path: /^\/add\/files$/, view: renderImportFiles, nav: 'add' },
   { path: /^\/recipe\/(\d+)$/, view: renderRecipe, nav: 'recipes' },
   { path: /^\/recipe\/(\d+)\/edit$/, view: renderEditor, nav: 'recipes' },
   { path: /^\/recipe\/(\d+)\/cook$/, view: (ctx) => renderRecipe({ ...ctx, cook: true }), nav: 'recipes' },

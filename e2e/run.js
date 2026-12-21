@@ -789,6 +789,74 @@ console.log('\nScenario 5: family & friends see each other\'s recipes');
 }
 
 // =====================================================================
+console.log('\nScenario 6: importing a downloaded Google Drive folder');
+{
+  const page = await newPage('importer');
+  await step('import a zip of Google Docs plus a Word file', page, async () => {
+    await page.goto(BASE + '/#/signup');
+    await page.fill('#name', 'Importer');
+    await page.fill('#email', email('importer'));
+    await page.fill('#password', 'importpass1');
+    await page.click('button[type=submit]');
+    await page.getByText('Your recipe box is empty').waitFor();
+    await page.click('.top-nav >> text=Add recipe');
+    await page.click('text=Import many files');
+    await page.getByRole('heading', { name: 'Import many files' }).waitFor();
+    await shot(page, '60-import-pick');
+    await page.locator('#files').setInputFiles(['test/fixtures/google-drive-export.zip', 'test/fixtures/Chocolate Chip Cookies.docx']);
+    await page.getByRole('heading', { name: 'Check your recipes' }).waitFor({ timeout: 60000 });
+    const titles = await page.locator('.import-item summary strong').allInnerTexts();
+    assert.deepEqual(titles, ['Banana Bread', 'Chocolate Chip Cookies', "Grandma's Lasagna", 'Scribbles', 'Sweet Iced Tea']);
+    const item = (t) => page.locator('.import-item', { hasText: t });
+    await item("Grandma's Lasagna").getByText('5 ingredients · 4 steps').waitFor();
+    assert.equal(await item("Grandma's Lasagna").locator('img.mini').count(), 1, 'picture found in the document');
+    await item('Banana Bread').getByText('7 ingredients · 3 steps').waitFor();
+    await item('Sweet Iced Tea').getByText('3 ingredients · 2 steps').waitFor();
+    await item('Scribbles').getByText('no ingredients found').waitFor();
+    // The PDF is listed as skipped; Word's temporary file is ignored.
+    await page.locator('.skipped summary', { hasText: '1 file skipped' }).waitFor();
+    assert.ok((await page.locator('.skipped').textContent()).includes('Old scan.pdf: this file type'));
+    // Preview one.
+    await item('Banana Bread').locator('summary .t').click();
+    await item('Banana Bread').getByText('For the topping').waitFor();
+    await page.selectOption('#cat', { label: 'Main Dishes' });
+    await shot(page, '61-import-review');
+    await page.click('#go');
+    await page.getByRole('heading', { name: 'All done!' }).waitFor({ timeout: 90000 });
+    await page.getByText('5 recipes were added').waitFor();
+    await shot(page, '62-import-done');
+  });
+  await step('imported recipes look right', page, async () => {
+    await page.click('text=See my recipes');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 5);
+    await page.click('.recipe-card:has-text("Lasagna")');
+    await page.getByRole('heading', { name: "Grandma's Lasagna" }).waitFor();
+    await page.locator('.ing-list', { hasText: '15 oz ricotta cheese' }).waitFor();
+    await page.locator('.step-list', { hasText: 'Bake at 375°F for 45 minutes.' }).waitFor();
+    await page.locator('.fact', { hasText: '8' }).waitFor();
+    await page.locator('.tag', { hasText: 'Main Dishes' }).waitFor();
+    await page.waitForFunction(() => document.querySelector('.recipe-hero img')?.naturalWidth > 0, null, { timeout: 15000 });
+    assert.match(await page.locator('.recipe-hero img').getAttribute('src'), /\/sign\/photos\//);
+    await page.click('text=All recipes');
+    await page.click('.recipe-card:has-text("Scribbles")');
+    assert.match(await page.inputValue('#notes'), /Full text of the original document:[\s\S]*Aunt Linda/);
+  });
+  await step('importing the same folder again skips what is already saved', page, async () => {
+    await page.goto(BASE + '/#/add/files');
+    await page.locator('#files').setInputFiles('test/fixtures/google-drive-export.zip');
+    await page.getByRole('heading', { name: 'Check your recipes' }).waitFor({ timeout: 60000 });
+    assert.equal(await page.locator('.dup').count(), 4);
+    assert.equal(await page.locator('input[data-i]:checked').count(), 0);
+    assert.ok(await page.locator('#go').isDisabled());
+    // Leaving with nothing selected doesn't ask.
+    await page.click('#cancel');
+    await page.getByRole('heading', { name: 'Add a recipe' }).waitFor();
+  });
+  await step('clean up the import test account', page, () => deleteAccount(page, 'importpass1'));
+  await page.context().close();
+}
+
+// =====================================================================
 console.log('\nScenario 3: tablet and edge cases');
 {
   const page = await newPage('tablet', { viewport: { width: 820, height: 1180 } });
@@ -839,7 +907,7 @@ await browser.close();
 const SUPA = 'https://nlaqojnjghyorpvebndb.supabase.co';
 const PUB = 'sb_publishable_YZeko-X8eAsIEa8NVifgFQ_ggt9rAbr';
 const TEST_ACCOUNTS = [['dad', 'smokehouse1'], ['dad', 'grillmaster'], ['bob', 'bobspassword'], ['tab', 'tabletpass'],
-  ['grandpa', 'sharepass1'], ['kid', 'kidpass123'], ['famdad', 'famdadpass1'], ['famme', 'fammepass1'], ['famstranger', 'strangerpass1']];
+  ['grandpa', 'sharepass1'], ['kid', 'kidpass123'], ['famdad', 'famdadpass1'], ['famme', 'fammepass1'], ['famstranger', 'strangerpass1'], ['importer', 'importpass1']];
 let leftovers = 0;
 for (const [who, password] of TEST_ACCOUNTS) {
   const res = await fetch(`${SUPA}/auth/v1/token?grant_type=password`, {

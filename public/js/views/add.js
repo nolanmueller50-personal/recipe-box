@@ -36,6 +36,10 @@ export function renderAdd({ app }) {
         <span class="oicon">${icon('clipboard')}</span>
         <div><strong>Paste text</strong><span>From an email, text message, Facebook post or document.</span></div>
       </a>
+      <a class="add-option" href="#/add/files" data-link>
+        <span class="oicon">${icon('file')}</span>
+        <div><strong>Import many files</strong><span>A folder of Google Docs, Word documents or text files, all at once.</span></div>
+      </a>
       <a class="add-option" href="#/add/manual" data-link>
         <span class="oicon">${icon('pencil')}</span>
         <div><strong>Type it in</strong><span>Start with a blank recipe card.</span></div>

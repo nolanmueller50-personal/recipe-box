@@ -3,25 +3,13 @@
 // one tab per recipe with its picture, ingredients, steps, notes, journal and
 // any original scanned photos.
 import { exportForSpreadsheet } from './backend.js';
+import { loadScript } from './load-script.js';
 import { isHeading, headingText, formatMinutes } from './lib/recipe-utils.js';
 
 const EXCELJS_URL = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
 const EXCELJS_SRI = 'sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz';
 
-let loading;
-function loadExcelJS() {
-  if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
-  loading ||= new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = EXCELJS_URL;
-    s.integrity = EXCELJS_SRI;
-    s.crossOrigin = 'anonymous';
-    s.onload = () => resolve(window.ExcelJS);
-    s.onerror = () => { loading = null; reject(new Error("Couldn't load the spreadsheet maker. Check your internet connection and try again.")); };
-    document.head.appendChild(s);
-  });
-  return loading;
-}
+const loadExcelJS = () => loadScript(EXCELJS_URL, EXCELJS_SRI, 'ExcelJS');
 
 const ACCENT = 'FFB9532C';
 const SOFT = 'FFFBEFE9';
