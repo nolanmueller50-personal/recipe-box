@@ -354,6 +354,32 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await page.selectOption('#sort', 'rating');
     await page.waitForFunction(() => document.querySelector('.recipe-card h3')?.textContent.includes('Chili'));
   });
+  await step('list view: compact rows, A–Z letters, remembered', page, async () => {
+    await page.click('.top-nav >> text=Recipes');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 4);
+    await page.click('.view-toggle [data-view="list"]');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-row').length === 4);
+    assert.equal(await page.locator('.recipe-card').count(), 0);
+    await page.selectOption('#sort', 'az');
+    await page.waitForFunction(() => document.querySelector('.recipe-list li.letter')?.textContent === 'A');
+    const letters = await page.locator('.recipe-list li.letter').allInnerTexts();
+    assert.deepEqual(letters, ['A', 'E', 'M', 'W']);
+    await page.locator('.recipe-row', { hasText: "World's Best Chili" }).locator('.stars').waitFor();
+    await page.locator('.recipe-row', { hasText: "World's Best Chili" }).locator('.fav').waitFor();
+    await shot(page, '09b-library-list');
+    // Each row is roughly a fifth of a card's height.
+    const rowH = (await page.locator('.recipe-row').first().boundingBox()).height;
+    assert.ok(rowH < 90, `row height ${rowH}`);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-row').length === 4);
+    await page.click('.recipe-row:has-text("Mom\'s Apple Pie")');
+    await page.getByRole('heading', { name: "Mom's Apple Pie" }).waitFor();
+    await page.goBack();
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-row').length === 4);
+    await page.click('.view-toggle [data-view="grid"]');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 4);
+    await page.selectOption('#sort', 'newest');
+  });
   await step('category tag links filter the library', page, async () => {
     await page.click('.recipe-card:has-text("Apple Pie")');
     await page.click('.tag:has-text("Holidays")');
@@ -483,6 +509,11 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
     await page.click('.tabbar >> text=Recipes');
     await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 2);
     await shot(page, '26-phone-library');
+    await page.click('.view-toggle [data-view="list"]');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-row').length === 2);
+    await shot(page, '26b-phone-library-list');
+    await page.click('.view-toggle [data-view="grid"]');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 2);
     await page.click('.recipe-card:has-text("Oatmeal")');
     await page.click('text=Start cooking');
     await page.getByText('Step 1 of 4').waitFor();

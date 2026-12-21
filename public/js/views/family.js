@@ -3,7 +3,7 @@ import { api, esc, toast, confirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
 import { navigate } from '../app.js';
 import { siteBase } from '../backend.js';
-import { card } from './library.js';
+import { recipesHtml, viewToggleHtml, bindViewToggle } from './library.js';
 import { readonlyRecipeHtml } from './shared.js';
 
 const who = (p) => (p.name ? `${esc(p.name)} <span class="muted">${esc(p.email)}</span>` : esc(p.email));
@@ -131,8 +131,9 @@ export async function renderFriendBox({ app, params, isCurrent }) {
       <div class="toolbar">
         <label class="search-box"><span class="sr-only">Search ${first}'s recipes</span>${icon('search')}
           <input type="search" id="q" placeholder="Search ${first}'s recipes…" autocomplete="off"></label>
+        ${viewToggleHtml()}
       </div>
-      <div class="recipe-grid" id="grid"></div>
+      <div id="grid"></div>
       <p class="muted" id="none" hidden>No recipes match that search.</p>`
     : `<div class="empty"><h2>No recipes yet</h2><p>${first} hasn't saved any recipes yet.</p></div>`}`;
   const grid = app.querySelector('#grid');
@@ -143,10 +144,11 @@ export async function renderFriendBox({ app, params, isCurrent }) {
       const hay = [r.title, r.description, (r.ingredients || []).join(' '), r.categories.join(' ')].join('\n').toLowerCase();
       return words.every((w) => hay.includes(w));
     });
-    grid.innerHTML = list.map((r) => card(r, `#/family/${friend}/${r.id}`)).join('');
+    grid.innerHTML = list.length ? recipesHtml(list, { href: (r) => `#/family/${friend}/${r.id}` }) : '';
     app.querySelector('#none').hidden = list.length > 0;
   };
   app.querySelector('#q').addEventListener('input', (e) => show(e.target.value));
+  bindViewToggle(app, () => show(app.querySelector('#q').value));
   show('');
 }
 

@@ -31,6 +31,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
         <option value="updated">Recently edited</option>
         <option value="oldest">Oldest first</option>
       </select>
+      ${viewToggleHtml()}
     </div>
     <div class="chips" id="chips" role="toolbar" aria-label="Filter by category"></div>
     <div id="results"><div class="loading-page"><div class="spinner"></div></div></div>
@@ -93,8 +94,9 @@ export async function renderLibrary({ app, query, isCurrent }) {
       };
       return;
     }
-    box.innerHTML = `<div class="recipe-grid">${recipes.map((r) => card(r)).join('')}</div>`;
+    box.innerHTML = recipesHtml(recipes, { letters: f.sort === 'az' });
   };
+  bindViewToggle(app, () => load());
 
   let timer;
   app.querySelector('#q').addEventListener('input', (e) => {
@@ -110,6 +112,69 @@ export async function renderLibrary({ app, query, isCurrent }) {
     if (n && link && isCurrent()) link.insertAdjacentHTML('beforeend', ` <span class="badge" title="${n} new">${n}</span>`);
   }).catch(() => {});
   await load();
+}
+
+// ---------- grid or list ----------
+const VIEW_KEY = 'rb-view';
+export const getView = () => (localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid');
+
+export function viewToggleHtml() {
+  const v = getView();
+  return `<div class="view-toggle" role="group" aria-label="Show recipes as">
+    <button type="button" data-view="grid" class="${v === 'grid' ? 'on' : ''}" aria-pressed="${v === 'grid'}" title="Show as cards">${icon('grid')}<span class="sr-only">Cards</span></button>
+    <button type="button" data-view="list" class="${v === 'list' ? 'on' : ''}" aria-pressed="${v === 'list'}" title="Show as a list">${icon('list')}<span class="sr-only">List</span></button>
+  </div>`;
+}
+
+export function bindViewToggle(root, redraw) {
+  root.querySelectorAll('.view-toggle button').forEach((b) => {
+    b.onclick = () => {
+      localStorage.setItem(VIEW_KEY, b.dataset.view);
+      root.querySelectorAll('.view-toggle button').forEach((x) => {
+        const on = x.dataset.view === b.dataset.view;
+        x.classList.toggle('on', on);
+        x.setAttribute('aria-pressed', on);
+      });
+      redraw();
+    };
+  });
+}
+
+/** Recipes as cards or as a compact list. With letters, the list gets A, B, C… headings. */
+export function recipesHtml(recipes, { href = (r) => `#/recipe/${r.id}`, letters = false } = {}) {
+  if (getView() === 'grid') return `<div class="recipe-grid">${recipes.map((r) => card(r, href(r))).join('')}</div>`;
+  let last = '';
+  const rows = recipes.map((r) => {
+    let head = '';
+    if (letters) {
+      const ch = (r.title.trim()[0] || '#').toUpperCase();
+      const letter = /[A-Z]/.test(ch) ? ch : '#';
+      if (letter !== last) { last = letter; head = `<li class="letter" aria-hidden="true">${letter}</li>`; }
+    }
+    return head + `<li>${row(r, href(r))}</li>`;
+  }).join('');
+  return `<ul class="recipe-list card">${rows}</ul>`;
+}
+
+function row(r, href) {
+  const time = formatMinutes(r.total_minutes || ((r.prep_minutes || 0) + (r.cook_minutes || 0)));
+  const meta = [
+    esc(r.categories.slice(0, 2).join(' · ')),
+    time && `${icon('clock')} ${esc(time)}`,
+    r.cook_count && `${icon('chef')} ${r.cook_count}×`,
+  ].filter(Boolean);
+  return `
+  <a class="recipe-row" href="${href}" data-link>
+    <span class="thumb">${recipeImage(r)}</span>
+    <span class="main">
+      <span class="title">${esc(r.title)}</span>
+      ${meta.length ? `<span class="meta">${meta.join('<span class="dot">·</span>')}</span>` : ''}
+    </span>
+    <span class="side">
+      ${r.favorite ? `<span class="fav" title="Favorite">${icon('heart', 'fill="currentColor"')}</span>` : ''}
+      ${r.rating ? starsDisplay(r.rating, 14) : ''}
+    </span>
+  </a>`;
 }
 
 export function card(r, href = `#/recipe/${r.id}`) {
