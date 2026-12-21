@@ -38,6 +38,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
   `;
   const sortEl = app.querySelector('#sort');
   sortEl.value = f.sort;
+  if (!sortEl.value) { f.sort = 'newest'; sortEl.value = 'newest'; } // unknown saved value
 
   const renderChips = () => {
     const chip = (key, label, n, on, extra = '') => `<button type="button" class="chip ${on ? 'on' : ''}" data-key="${esc(key)}" aria-pressed="${on}">${extra}${esc(label)}${n != null ? ` <span class="n">${n}</span>` : ''}</button>`;
@@ -103,7 +104,11 @@ export async function renderLibrary({ app, query, isCurrent }) {
     clearTimeout(timer);
     timer = setTimeout(() => { f.q = e.target.value.trim(); load(); }, 200);
   });
-  sortEl.onchange = () => { f.sort = sortEl.value; load(); };
+  sortEl.onchange = () => {
+    f.sort = sortEl.value;
+    try { localStorage.setItem('rb-sort', f.sort); } catch { /* private mode */ }
+    load();
+  };
   renderChips();
   // Let people know when someone added them (without slowing down the page).
   api('/api/friends').then((d) => {
@@ -116,13 +121,15 @@ export async function renderLibrary({ app, query, isCurrent }) {
 
 // ---------- grid or list ----------
 const VIEW_KEY = 'rb-view';
-export const getView = () => (localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid');
+const VIEWS = ['grid', 'list', 'text'];
+export const getView = () => (VIEWS.includes(localStorage.getItem(VIEW_KEY)) ? localStorage.getItem(VIEW_KEY) : 'grid');
 
 export function viewToggleHtml() {
   const v = getView();
   return `<div class="view-toggle" role="group" aria-label="Show recipes as">
     <button type="button" data-view="grid" class="${v === 'grid' ? 'on' : ''}" aria-pressed="${v === 'grid'}" title="Show as cards">${icon('grid')}<span class="sr-only">Cards</span></button>
     <button type="button" data-view="list" class="${v === 'list' ? 'on' : ''}" aria-pressed="${v === 'list'}" title="Show as a list">${icon('list')}<span class="sr-only">List</span></button>
+    <button type="button" data-view="text" class="${v === 'text' ? 'on' : ''}" aria-pressed="${v === 'text'}" title="Show names only">${icon('rows')}<span class="sr-only">Names only</span></button>
   </div>`;
 }
 
@@ -142,7 +149,8 @@ export function bindViewToggle(root, redraw) {
 
 /** Recipes as cards or as a compact list. With letters, the list gets A, B, C… headings. */
 export function recipesHtml(recipes, { href = (r) => `#/recipe/${r.id}`, letters = false } = {}) {
-  if (getView() === 'grid') return `<div class="recipe-grid">${recipes.map((r) => card(r, href(r))).join('')}</div>`;
+  const view = getView();
+  if (view === 'grid') return `<div class="recipe-grid">${recipes.map((r) => card(r, href(r))).join('')}</div>`;
   let last = '';
   const rows = recipes.map((r) => {
     let head = '';
@@ -151,9 +159,22 @@ export function recipesHtml(recipes, { href = (r) => `#/recipe/${r.id}`, letters
       const letter = /[A-Z]/.test(ch) ? ch : '#';
       if (letter !== last) { last = letter; head = `<li class="letter" aria-hidden="true">${letter}</li>`; }
     }
-    return head + `<li>${row(r, href(r))}</li>`;
+    return head + `<li>${view === 'text' ? line(r, href(r)) : row(r, href(r))}</li>`;
   }).join('');
-  return `<ul class="recipe-list card">${rows}</ul>`;
+  return `<ul class="recipe-list card ${view === 'text' ? 'text-only' : ''}">${rows}</ul>`;
+}
+
+/** Names only: one thin line per recipe. */
+function line(r, href) {
+  const time = formatMinutes(r.total_minutes || ((r.prep_minutes || 0) + (r.cook_minutes || 0)));
+  const extra = [esc(r.categories.slice(0, 2).join(' · ')), time && esc(time)].filter(Boolean).join(' · ');
+  return `
+  <a class="recipe-line" href="${href}" data-link>
+    <span class="title">${esc(r.title)}</span>
+    ${extra ? `<span class="extra">${extra}</span>` : ''}
+    ${r.favorite ? `<span class="fav" title="Favorite">${icon('heart', 'fill="currentColor"')}</span>` : ''}
+    ${r.rating ? `<span class="mini-rating" title="${r.rating} out of 5 stars">${icon('star', 'fill="currentColor"')}${r.rating}</span>` : ''}
+  </a>`;
 }
 
 function row(r, href) {
