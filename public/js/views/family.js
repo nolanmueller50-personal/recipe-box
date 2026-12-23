@@ -118,6 +118,18 @@ export async function renderFamily({ app, isCurrent }) {
   draw();
 }
 
+// Search and category survive opening a recipe and coming back (kept per friend).
+const boxFilters = new Map();
+const SORT_KEY = 'rb-friend-sort';
+const NO_CATEGORY = '\u0000none'; // can't clash with a real category name
+const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+const SORTS = {
+  newest: (a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id,
+  az: (a, b) => byName(a.title, b.title),
+  rating: (a, b) => b.rating - a.rating || byName(a.title, b.title),
+  category: (a, b) => byName(a.title, b.title), // grouped under headings below
+};
+
 export async function renderFriendBox({ app, params, isCurrent }) {
   const friend = params[0];
   const data = await api(`/api/friends/${friend}/recipes`);
@@ -131,25 +143,76 @@ export async function renderFriendBox({ app, params, isCurrent }) {
       <div class="toolbar">
         <label class="search-box"><span class="sr-only">Search ${first}'s recipes</span>${icon('search')}
           <input type="search" id="q" placeholder="Search ${first}'s recipes…" autocomplete="off"></label>
+        <select id="sort" aria-label="Sort by">
+          <option value="newest">Newest first</option>
+          <option value="category">By category</option>
+          <option value="az">A to Z</option>
+          <option value="rating">Highest rated</option>
+        </select>
         ${viewToggleHtml()}
       </div>
+      <div class="chips" id="chips" role="toolbar" aria-label="Filter by category"></div>
       <div id="grid"></div>
-      <p class="muted" id="none" hidden>No recipes match that search.</p>`
+      <div class="empty" id="none" hidden><h2>No matches</h2><button class="btn" type="button" id="clear">Show all recipes</button></div>`
     : `<div class="empty"><h2>No recipes yet</h2><p>${first} hasn't saved any recipes yet.</p></div>`}`;
   const grid = app.querySelector('#grid');
   if (!grid) return;
-  const show = (q) => {
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!boxFilters.has(friend)) boxFilters.set(friend, { q: '', category: '' });
+  const f = boxFilters.get(friend);
+  const qEl = app.querySelector('#q');
+  const sortEl = app.querySelector('#sort');
+  const chips = app.querySelector('#chips');
+  qEl.value = f.q;
+  const savedSort = localStorage.getItem(SORT_KEY);
+  sortEl.value = Object.hasOwn(SORTS, savedSort || '') ? savedSort : 'newest';
+
+  const categories = [...new Set(data.recipes.flatMap((r) => r.categories))].sort(byName);
+  const inCategory = (r, c) => (c === NO_CATEGORY ? !r.categories.length : r.categories.includes(c));
+  const options = [['', 'All'], ...categories.map((c) => [c, c])];
+  if (categories.length && data.recipes.some((r) => !r.categories.length)) options.push([NO_CATEGORY, 'No category']);
+  // The friend may have renamed or removed the category since last time.
+  if (!options.some(([key]) => key === f.category)) f.category = '';
+
+  const drawChips = () => {
+    chips.hidden = !categories.length;
+    chips.innerHTML = options.map(([key, label], i) => {
+      const on = key === f.category;
+      const n = key ? ` <span class="n">${data.recipes.filter((r) => inCategory(r, key)).length}</span>` : '';
+      return `<button type="button" class="chip ${on ? 'on' : ''}" data-i="${i}" aria-pressed="${on}">${esc(label)}${n}</button>`;
+    }).join('');
+    chips.querySelectorAll('.chip').forEach((b) => {
+      b.onclick = () => { [f.category] = options[Number(b.dataset.i)]; drawChips(); show(); };
+    });
+  };
+
+  const show = () => {
+    const words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
     const list = data.recipes.filter((r) => {
+      if (f.category && !inCategory(r, f.category)) return false;
       const hay = [r.title, r.description, (r.ingredients || []).join(' '), r.categories.join(' ')].join('\n').toLowerCase();
       return words.every((w) => hay.includes(w));
-    });
-    grid.innerHTML = list.length ? recipesHtml(list, { href: (r) => `#/family/${friend}/${r.id}` }) : '';
+    }).sort(SORTS[sortEl.value]);
+    const href = (r) => `#/family/${friend}/${r.id}`;
+    if (sortEl.value === 'category') {
+      // A recipe in two categories is listed under both.
+      const groups = options.slice(1).filter(([key]) => !f.category || key === f.category);
+      if (!groups.length) groups.push([NO_CATEGORY, 'No category']);
+      grid.innerHTML = groups.map(([key, label]) => {
+        const found = list.filter((r) => inCategory(r, key));
+        return found.length ? `<section class="cat-group"><h2>${esc(label)} <span class="count">(${found.length})</span></h2>${recipesHtml(found, { href })}</section>` : '';
+      }).join('');
+    } else {
+      grid.innerHTML = list.length ? recipesHtml(list, { href, letters: sortEl.value === 'az' }) : '';
+    }
     app.querySelector('#none').hidden = list.length > 0;
   };
-  app.querySelector('#q').addEventListener('input', (e) => show(e.target.value));
-  bindViewToggle(app, () => show(app.querySelector('#q').value));
-  show('');
+
+  qEl.addEventListener('input', () => { f.q = qEl.value; show(); });
+  sortEl.onchange = () => { localStorage.setItem(SORT_KEY, sortEl.value); show(); };
+  app.querySelector('#clear').onclick = () => { f.q = ''; f.category = ''; qEl.value = ''; drawChips(); show(); };
+  bindViewToggle(app, show);
+  drawChips();
+  show();
 }
 
 export async function renderFriendRecipe({ app, params, isCurrent }) {

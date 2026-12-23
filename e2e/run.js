@@ -745,6 +745,14 @@ console.log('\nScenario 5: family & friends see each other\'s recipes');
     await dad.getByRole('heading', { name: 'Smoked Brisket' }).waitFor();
     await dad.fill('#notes', 'SECRET: the trick is the coffee rub.');
     await dad.locator('#note-state', { hasText: 'Saved' }).waitFor({ timeout: 10000 });
+    for (const [title, cats] of [['Peach Cobbler', ['Desserts', 'Grilling']], ['Plain Rice', []]]) {
+      await dad.goto(BASE + '/#/add/manual');
+      await dad.fill('#title', title);
+      await dad.fill('#ingredients', '1 cup something');
+      for (const c of cats) await dad.click(`#cats .chip:has-text("${c}")`);
+      await dad.click('#save');
+      await dad.getByRole('heading', { name: title }).waitFor();
+    }
   });
   await step('adding checks the email and does not reveal who has an account', dad, async () => {
     await dad.click('text=All recipes');
@@ -772,12 +780,35 @@ console.log('\nScenario 5: family & friends see each other\'s recipes');
     await shot(me, '51-family-added-you');
     await me.click('[data-add]');
     await toast(me, 'You can now see each other');
-    await me.locator('.person', { hasText: '1 recipe' }).waitFor();
+    await me.locator('.person', { hasText: '3 recipes' }).waitFor();
     await shot(me, '52-family-friends');
   });
-  await step("son browses dad's recipes: photo yes, private notes no", me, async () => {
+  await step("son filters and sorts dad's recipes by category", me, async () => {
     await me.click('text=See recipes');
     await me.getByRole('heading', { name: "Big's Recipes" }).waitFor();
+    const cards = () => me.locator('.recipe-card h3').allInnerTexts();
+    assert.deepEqual((await me.locator('#chips .chip').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()),
+      ['All', 'Desserts 1', 'Grilling 2', 'No category 1']);
+    await me.click('#chips .chip:has-text("Grilling")');
+    assert.deepEqual((await cards()).sort(), ['Peach Cobbler', 'Smoked Brisket']);
+    // The filter is still on after opening a recipe and coming back.
+    await me.click('.recipe-card:has-text("Peach Cobbler")');
+    await me.getByRole('heading', { name: 'Peach Cobbler' }).waitFor();
+    await me.goBack();
+    await me.locator('#chips .chip.on', { hasText: 'Grilling' }).waitFor();
+    assert.equal((await cards()).length, 2);
+    await me.fill('#q', 'zzzz');
+    await me.click('#clear');
+    assert.equal((await cards()).length, 3);
+    await me.selectOption('#sort', 'category');
+    const groups = await me.locator('.cat-group').evaluateAll((els) => els.map((el) => [el.querySelector('h2').firstChild.textContent.trim(), ...[...el.querySelectorAll('h3')].map((h) => h.textContent)]));
+    assert.deepEqual(groups, [['Desserts', 'Peach Cobbler'], ['Grilling', 'Peach Cobbler', 'Smoked Brisket'], ['No category', 'Plain Rice']]);
+    await me.click('.view-toggle [data-view="list"]');
+    await shot(me, '52b-family-by-category');
+    await me.click('.view-toggle [data-view="grid"]');
+    await me.selectOption('#sort', 'newest');
+  });
+  await step("son browses dad's recipes: photo yes, private notes no", me, async () => {
     dadId = me.url().split('/').pop();
     await me.fill('#q', 'brisket');
     await me.click('.recipe-card:has-text("Smoked Brisket")');
