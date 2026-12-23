@@ -24,18 +24,35 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm test
+      # Uploaded here rather than in the deploy job: GitHub can take a while to
+      # list a new upload, and deploy-pages fails if it looks too soon.
+      # https://github.com/actions/deploy-pages/issues/451
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
 
   deploy:
     needs: test
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.try1.outputs.page_url || steps.try2.outputs.page_url || steps.try3.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: public
-      - id: deployment
+      - id: try1
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - if: steps.try1.outcome == 'failure'
+        run: sleep 20
+      - id: try2
+        if: steps.try1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      # The last try is allowed to fail the run, so real problems still show up.
+      - if: steps.try2.outcome == 'failure'
+        run: sleep 60
+      - id: try3
+        if: steps.try2.outcome == 'failure'
         uses: actions/deploy-pages@v4
