@@ -3,6 +3,9 @@ import { icon } from '../icons.js';
 import { invalidateCategories } from '../state.js';
 import { navigate } from '../app.js';
 import { diffLines } from '../lib/line-diff.js';
+import { stepTimes } from '../lib/step-times.js';
+import { startTimer, askTimer } from '../timers.js';
+import { planDialog } from './plan.js';
 import { scaleIngredient, scaleServings, isHeading, headingText, servingsNumber, formatMinutes, formatQuantity, parseQuantity } from '../lib/recipe-utils.js';
 
 const FACTORS = [0.5, 1, 1.5, 2, 3];
@@ -53,7 +56,7 @@ function recipeAsText(r) {
   return lines.join('\n');
 }
 
-export async function renderRecipe({ app, params, isCurrent, cook }) {
+export async function renderRecipe({ app, params, query, isCurrent, cook }) {
   const id = Number(params[0]);
   let { recipe: r } = await api(`/api/recipes/${id}`);
   if (!isCurrent()) return;
@@ -69,6 +72,9 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
   const stepDone = new Set((same && saved.steps) || []);
   let factor = saved.factor || 1;
   const persist = () => sessionStorage.setItem(storeKey, JSON.stringify({ ing: [...ingChecked], steps: [...stepDone], factor, lines: linesKey() }));
+  // Opened from the meal plan with an amount, such as twice the recipe.
+  const planned = Number(query?.get('x'));
+  if (planned > 0 && planned <= 100) { factor = planned; persist(); }
   const clearTicks = () => { ingChecked.clear(); stepDone.clear(); persist(); };
 
   const draw = () => {
@@ -105,6 +111,7 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
             <a class="btn primary" href="#/recipe/${id}/cook" data-link>${icon('chef')} Start cooking</a>
             <a class="btn" href="#/recipe/${id}/edit" data-link>${icon('pencil')} Edit</a>
             <button class="btn" id="shop">${icon('cart')} Shopping list</button>
+            <button class="btn" id="plan">${icon('calendar')} Plan</button>
             <button class="btn" id="share-link">${icon('share')} Share</button>
             <div class="menu">
               <button class="btn icon" id="more" aria-label="More options" aria-haspopup="true" aria-expanded="false">${icon('dots')}</button>
@@ -268,6 +275,7 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
     });
 
     app.querySelector('#shop').onclick = shoppingDialog;
+    app.querySelector('#plan').onclick = () => planDialog(r, factor);
     app.querySelector('#share-link').onclick = shareDialog;
     app.querySelector('#made').onclick = madeDialog;
     app.querySelectorAll('[data-del-cook]').forEach((b) => {
@@ -521,10 +529,12 @@ function openCookMode(r, factor, onClose) {
 
   const draw = () => {
     const step = steps[idx];
+    const times = step ? stepTimes(step.text) : [];
     el.innerHTML = `
       <div class="cook-head">
         <button class="btn icon ghost" data-close aria-label="Exit cooking mode">${icon('x')}</button>
         <h2>${esc(r.title)}</h2>
+        <button class="btn small" data-set-timer aria-label="Set a timer">${icon('timer')}<span class="wide"> Timer</span></button>
         <button class="btn small" data-ings>${icon('list')} Ingredients</button>
       </div>
       <div class="cook-progress"><div style="width:${steps.length ? ((idx + 1) / steps.length) * 100 : 100}%"></div></div>
@@ -532,7 +542,7 @@ function openCookMode(r, factor, onClose) {
         <div class="cook-step">
           ${steps.length ? `
             <div class="label">${step.heading ? `${esc(step.heading)} · ` : ''}Step ${idx + 1} of ${steps.length}</div>
-            <div class="text">${esc(step.text)}</div>${factor !== 1 ? `<p class="hint">Making ${factorLabel(factor)}. ${SCALED_NOTE}</p>` : ''}`
+            <div class="text">${esc(step.text)}</div>${times.length ? `<div class="step-timers">${times.map((t, i) => `<button type="button" class="btn" data-time="${i}">${icon('timer')} Start ${esc(t.label)} timer</button>`).join('')}</div>` : ''}${factor !== 1 ? `<p class="hint">Making ${factorLabel(factor)}. ${SCALED_NOTE}</p>` : ''}`
     : r.scans.length ? r.scans.map((s) => `<img class="card-photo" src="${esc(s)}" alt="Photo of the recipe">`).join('') : '<div class="text">This recipe has no steps yet.</div>'}
         </div>
       </div>
@@ -544,6 +554,11 @@ function openCookMode(r, factor, onClose) {
     el.querySelector('[data-prev]').onclick = () => { if (idx > 0) { idx--; draw(); } };
     el.querySelector('[data-next]')?.addEventListener('click', () => { idx++; draw(); });
     el.querySelector('[data-ings]').onclick = showIngredients;
+    el.querySelectorAll('[data-time]').forEach((b) => {
+      const t = times[Number(b.dataset.time)];
+      b.onclick = () => startTimer(t.seconds, `Step ${idx + 1} · ${r.title}`);
+    });
+    el.querySelector('[data-set-timer]').onclick = () => askTimer(r.title);
   };
 
   const showIngredients = () => {
@@ -557,6 +572,7 @@ function openCookMode(r, factor, onClose) {
   };
 
   const onKey = (e) => {
+    if (document.querySelector('.modal-backdrop')) return; // typing in the timer box
     if (e.key === 'Escape') {
       const p = el.querySelector('.cook-ings');
       if (p) p.remove(); else close();

@@ -12,7 +12,7 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - **Add a stack of cards.** Many recipe cards at once: each photo becomes a recipe (mark the back of a card so it joins the front). Printed cards can be read too. Type in the rest later with the photo on screen.
 - **Save a photo only.** For handwritten cards: keep the picture and type in the name.
 - **Paste text.** From an email, text, Facebook post, or a whole copied web page (it skips the story, comments and nutrition facts).
-- **Import many files at once.** A whole folder of Google Docs (in Google Drive, right-click the folder → Download, then choose the .zip), Word documents (.docx) or text files. Shows a checklist to review first, skips recipes you already have, and keeps the full text in the notes when a document can't be split into ingredients and steps.
+- **Import files, one or many at once.** PDFs (a single recipe or a whole cookbook, which is split into recipes; scanned PDFs go through the photo reader, up to 40 scanned pages at a time), a whole folder of Google Docs (in Google Drive, right-click the folder → Download, then choose the .zip), Word documents (.docx) or text files. Shows a checklist to review first, skips recipes you already have, and keeps the full text in the notes when a document can't be split into ingredients and steps.
 - **Type it in.**
 - **Phone Share button** (Android, after adding the site to the home screen) and a **"Save to Recipe Box" bookmark button** for computers. The bookmark button also works on sites that block link importing.
 - **Restore a backup.**
@@ -23,8 +23,10 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - "Make a copy" to try a variation.
 - My notes (saves automatically) and a cooking journal: each time you make it, record the date, a rating and how it turned out.
 - Scale ingredients (½× to 3×), check off ingredients and steps as you go.
-- Cooking mode: one big step at a time, keeps the screen awake, swipe or tap to move.
-- Shopping list built from recipes, grouped by recipe and easy to share by text.
+- Cooking mode: one big step at a time, keeps the screen awake, swipe or tap to move. Times in a step ("bake 25 to 30 minutes") become timer buttons; several timers can run at once and stay on screen on every page. The site has to stay open for a timer to ring.
+- Shopping list built from recipes. The same ingredient from different recipes is added up ("5 cups flour", with the recipes it came from underneath), or switch to a list per recipe. Easy to share by text.
+- **Meal plan:** put recipes, or a few words such as "Leftovers", on the days of a week, then "Shop for this week" adds up everything you need. Until the `meal_plan` table is in the database (see `supabase/migrations/20261228000000_meal_plan.sql`), the plan is kept on each device; after that it moves to the account by itself.
+- **Change many recipes at once:** Select on the Recipes page, tap recipes (or Select all), then move them to a category, also add them to one, or take them out. With Undo.
 - Search by name, ingredient or notes; sort by newest, A–Z, rating or recently cooked.
 - **Cards, list or names only:** switch the recipes page between big picture cards, a compact list with small photos, or just the names (one thin line each). A to Z sorting adds A, B, C… headings. The view and sort order are remembered on each device.
 - **Share a recipe with a private link** (Share button on any recipe). Whoever opens it sees the recipe, even without an account, and can save their own copy with one tap. Your notes are only included if you tick the box, and "Stop sharing" turns the link off.
@@ -91,6 +93,7 @@ npm run e2e     # real-browser user scenarios on desktop, phone and tablet sizes
   - `js/backend.js`: all data access (Supabase auth, database, storage, functions).
   - `js/lib/text-parse.js`: turns pasted or scanned text into a recipe.
   - `js/ocr-worker.js`: reads photos in the background. `js/lib/straighten.js` levels tilted pages; `js/lib/ocr-layout.js` puts the text in reading order (columns); `js/lib/photo-recipe.js` works out which text is the title, ingredients and steps, and separates several recipes on a page; `js/lib/fractions.js` double-checks small fractions such as ⅓; `js/crop.js` is the crop box.
+  - `js/pdf-read.js` and `js/lib/pdf-pages.js` read PDFs (with PDF.js) and split cookbooks into recipes. `js/lib/combine-shopping.js` adds up ingredients, `js/lib/step-times.js` finds times in steps, `js/timers.js` runs the timers.
   - `js/lib/categorize.js` guesses categories, `js/lib/line-diff.js` shows what was changed, `js/views/cards.js` adds a stack of cards.
 - `supabase/migrations/`: tables, security rules, the new-user setup (default categories), the photo bucket, and recipe share links (`get_shared_recipe` only returns the one recipe a link points to).
 - `supabase/functions/import-recipe`: reads recipes from web pages (schema.org data, microdata, recipe-card plugins, headings). It blocks private network addresses and limits size and time.

@@ -10,21 +10,21 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const previewList = (lines) => lines.map((l) => (isHeading(l) ? `<li class="list-heading">${esc(headingText(l))}</li>` : `<li>${esc(l)}</li>`)).join('');
 
 export async function renderImportFiles({ app, isCurrent }) {
-  document.title = 'Import many files · Recipe Box';
+  document.title = 'Import files · Recipe Box';
   app.className = '';
 
   const pickScreen = () => {
     state.leaveGuard = null;
     app.innerHTML = `
       <a class="back-link" href="#/add" data-link>${icon('back')} Add a recipe</a>
-      <div class="page-head"><h1>Import many files</h1></div>
-      <p class="muted lead">Bring in a whole folder of recipe documents at once: Google Docs, Word documents or text files. You'll see what was found before anything is saved.</p>
+      <div class="page-head"><h1>Import files</h1></div>
+      <p class="muted lead">Bring in one recipe document or a whole folder at once: PDFs, Google Docs, Word documents or text files. You'll see what was found before anything is saved.</p>
 
       <label class="drop-zone card" id="drop">
         <span class="oicon">${icon('upload')}</span>
         <strong>Choose files or a .zip</strong>
         <span class="muted">or drag them here</span>
-        <input type="file" id="files" multiple accept=".zip,.docx,.txt,.md,application/zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
+        <input type="file" id="files" multiple accept=".zip,.pdf,.docx,.txt,.md,application/pdf,application/zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
       </label>
 
       <div class="card mt how-to">
@@ -34,8 +34,10 @@ export async function renderImportFiles({ app, isCurrent }) {
           <li>Right-click the folder with the recipes and choose <strong>Download</strong>. Google turns the Google Docs into Word files and saves them in a .zip file. Big folders may come as several .zip files.</li>
           <li>Come back here and choose the .zip file(s). There's no need to unzip them.</li>
         </ol>
+        <h2 class="mt">PDFs</h2>
+        <p class="muted">A PDF can hold one recipe or a whole cookbook; each recipe is saved separately. Scanned PDFs work too, but take about 10 seconds a page or more, and need a closer check.</p>
         <h2 class="mt">Other files</h2>
-        <p class="muted">Word documents (.docx) and text files (.txt) work too. Pick as many as you like. Older .doc files and PDFs aren't supported yet: open them and use <a href="#/add/text" data-link>Paste text</a>, or save them as .docx first.</p>
+        <p class="muted">Word documents (.docx) and text files (.txt) work too. Pick as many as you like. For older .doc files, open them and use <a href="#/add/text" data-link>Paste text</a>, or save them as .docx first.</p>
       </div>`;
     const input = app.querySelector('#files');
     input.onchange = () => { if (input.files.length) read([...input.files]); };
@@ -51,7 +53,7 @@ export async function renderImportFiles({ app, isCurrent }) {
 
   const busy = (text) => {
     app.innerHTML = `
-      <div class="page-head"><h1>Import many files</h1></div>
+      <div class="page-head"><h1>Import files</h1></div>
       <div class="card"><div class="working"><div class="spinner" aria-hidden="true"></div><h2>Working on it…</h2><p id="busy-text" role="status">${esc(text)}</p></div></div>`;
     return (t) => { const el = app.querySelector('#busy-text'); if (el) el.textContent = t; };
   };
@@ -181,9 +183,13 @@ export async function renderImportFiles({ app, isCurrent }) {
           // Upload the picture first; the recipe then points to it.
           try { image = await uploadImage(it.imageBlob); } catch { image = null; }
         }
+        const scans = [];
+        for (const b of it.scanBlobs || []) {
+          try { scans.push(await uploadImage(b)); } catch { /* save without that page */ }
+        }
         await api('/api/recipes', {
           method: 'POST',
-          body: { ...it.draft, source_type: 'text', image, category_ids: categoryId === 'auto' ? guessCategories(it.draft, categories) : categoryId ? [Number(categoryId)] : [] },
+          body: { ...it.draft, source_type: 'text', image, scans, category_ids: categoryId === 'auto' ? guessCategories(it.draft, categories) : categoryId ? [Number(categoryId)] : [] },
         });
         done++;
       } catch (e) {

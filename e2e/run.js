@@ -212,6 +212,7 @@ if (want(1)) {
     await page.click('.modal [data-add]');
     await toast(page, 'Added 4 items');
     await page.click('.top-nav >> text=Shopping list');
+    await page.click('[data-how=recipe]');
     await page.locator('.shop-group', { hasText: "World's Best Chili" }).waitFor();
     assert.equal(await page.locator('.shop-list li').count(), 4);
     await page.locator('.shop-list', { hasText: '4 lb ground beef' }).waitFor(); // scaled amount
@@ -963,8 +964,8 @@ if (want(6)) {
     await page.click('button[type=submit]');
     await page.getByText('Your recipe box is empty').waitFor();
     await page.click('.top-nav >> text=Add recipe');
-    await page.click('text=Import many files');
-    await page.getByRole('heading', { name: 'Import many files' }).waitFor();
+    await page.click('text=Import files');
+    await page.getByRole('heading', { name: 'Import files' }).waitFor();
     await shot(page, '60-import-pick');
     await page.locator('#files').setInputFiles(['test/fixtures/google-drive-export.zip', 'test/fixtures/Chocolate Chip Cookies.docx']);
     await page.getByRole('heading', { name: 'Check your recipes' }).waitFor({ timeout: 60000 });
@@ -976,9 +977,9 @@ if (want(6)) {
     await item('Banana Bread').getByText('7 ingredients · 3 steps').waitFor();
     await item('Sweet Iced Tea').getByText('3 ingredients · 2 steps').waitFor();
     await item('Scribbles').getByText('no ingredients found').waitFor();
-    // The PDF is listed as skipped; Word's temporary file is ignored.
+    // The broken PDF is listed as skipped; Word's temporary file is ignored.
     await page.locator('.skipped summary', { hasText: '1 file skipped' }).waitFor();
-    assert.ok((await page.locator('.skipped').textContent()).includes('Old scan.pdf: this file type'));
+    assert.ok((await page.locator('.skipped').textContent()).includes("Old scan.pdf: couldn't open this PDF"));
     // Preview one.
     await item('Banana Bread').locator('summary .t').click();
     await item('Banana Bread').getByText('For the topping').waitFor();
@@ -1014,6 +1015,21 @@ if (want(6)) {
     // Leaving with nothing selected doesn't ask.
     await page.click('#cancel');
     await page.getByRole('heading', { name: 'Add a recipe' }).waitFor();
+  });
+  await step('import a PDF cookbook and a scanned PDF', page, async () => {
+    await page.goto(BASE + '/#/add/files');
+    await page.locator('#files').setInputFiles(['test/fixtures/cookbook.pdf', 'test/fixtures/scanned.pdf']);
+    await page.getByRole('heading', { name: 'Check your recipes' }).waitFor({ timeout: 120000 });
+    assert.deepEqual(await page.locator('.import-item summary strong').allInnerTexts(), ['BUTTERMILK CAKE', 'CHICKEN RICE BAKE', 'Chocolate Pudding', 'Green Bean Salad', 'Lemon Chicken']);
+    const item = (t) => page.locator('.import-item', { hasText: t });
+    await item('Lemon Chicken').getByText('4 ingredients · 3 steps').waitFor();
+    await item('CHICKEN RICE BAKE').getByText('3 ingredients').waitFor();
+    await shot(page, '66-import-pdf');
+    await page.click('#go');
+    await page.getByRole('heading', { name: 'All done!' }).waitFor({ timeout: 60000 });
+    await page.goto(BASE + '/#/');
+    await page.click('.recipe-card:has-text("CHICKEN RICE BAKE")');
+    await page.waitForFunction(() => document.querySelector('.scan-thumbs img')?.naturalWidth > 0, null, { timeout: 15000 });
   });
   await step('clean up the import test account', page, () => deleteAccount(page, 'importpass1'));
   await page.context().close();
@@ -1269,18 +1285,244 @@ if (want(9)) {
   await page.context().close();
 }
 
+if (want(10)) {
+  console.log('\nScenario 10: Planning a week, shopping for it, and cooking with timers');
+  const page = await newPage('planner', { ...devices['iPhone 13'] });
+  // Until the meal_plan table is in the database the plan is kept on the device. Both ways are
+  // tested here with a stand-in for that one table.
+  let table = null;
+  let nextId = 1;
+  await page.route('**/rest/v1/meal_plan*', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.continue();
+    const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': '*' };
+    const send = (status, body) => route.fulfill({ status, headers: cors, contentType: 'application/json', body: JSON.stringify(body) });
+    if (!table) return send(404, { code: 'PGRST205', message: 'no table' });
+    const q = new URL(req.url()).searchParams;
+    const id = Number(q.get('id')?.replace('eq.', ''));
+    if (req.method() === 'POST') { for (const r of [req.postDataJSON()].flat()) table.push({ ...r, id: nextId++ }); return send(201, []); }
+    if (req.method() === 'PATCH') { table.filter((r) => r.id === id).forEach((r) => Object.assign(r, req.postDataJSON())); return send(200, table.filter((r) => r.id === id)); }
+    if (req.method() === 'DELETE') { table = table.filter((r) => r.id !== id); return send(200, []); }
+    const days = q.getAll('planned_on');
+    const [from, to] = ['gte.', 'lte.'].map((k) => days.find((d) => d.startsWith(k))?.slice(4));
+    return send(200, table.filter((r) => (!from || r.planned_on >= from) && (!to || r.planned_on <= to)));
+  });
+  await step('plan meals: from a recipe, by search, and in words', page, async () => {
+    await signUp(page, 'Polly', 'planner', 'plannerpass1');
+    await typeIn(page, { title: 'Pancakes', servings: '4', ingredients: '2 cups flour\n2 eggs\n1 cup milk', instructions: 'Mix.\nFry for 2 to 3 minutes per side.\nRest 1 hour.' });
+    await typeIn(page, { title: 'Banana Bread', ingredients: '1 1/2 cups flour\n1 large egg, beaten\n3 bananas', instructions: 'Bake for 50 minutes.' });
+    await page.click('#plan');
+    await page.selectOption('#plan-amount', '2');
+    await shot(page, '100-plan-dialog', false);
+    await page.click('.modal [type=submit]');
+    await page.locator('.toast button', { hasText: 'View plan' }).click();
+    await page.locator('.plan-day.today .meal', { hasText: 'Banana Bread 2×' }).waitFor();
+    await page.click('.plan-day.today [data-add]');
+    await page.fill('#plan-q', 'panc');
+    await page.locator('.plan-pick[data-recipe]', { hasText: 'Pancakes' }).click();
+    await page.locator('.plan-day.today .meal', { hasText: 'Pancakes' }).waitFor();
+    await page.locator('.plan-day [data-add]').last().click();
+    await page.fill('#plan-q', 'Leftovers');
+    await page.locator('[data-words]', { hasText: 'Leftovers' }).click();
+    await page.locator('.plan-day:last-of-type .meal, .plan-day .words', { hasText: 'Leftovers' }).first().waitFor();
+    await page.getByText('saved on this device only').waitFor();
+    await shot(page, '101-plan');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
+  });
+  await step('the plan moves to the account once the table is there', page, async () => {
+    table = [];
+    await page.reload();
+    await page.locator('.meal', { hasText: 'Leftovers' }).waitFor();
+    assert.equal(table.length, 3);
+    assert.equal(await page.getByText('saved on this device only').count(), 0);
+    await page.reload();
+    await page.locator('.meal', { hasText: 'Leftovers' }).waitFor();
+    assert.equal(table.length, 3, 'moved only once');
+  });
+  await step('move a meal to next week and remove one', page, async () => {
+    await page.click('[aria-label="Change Leftovers"]');
+    await page.click('.modal [data-remove]');
+    await page.waitForFunction(() => document.querySelectorAll('.meal').length === 2);
+    await page.click('[aria-label="Change Pancakes"]');
+    const day = await page.inputValue('#meal-day');
+    const later = new Date(`${day}T12:00:00Z`);
+    later.setUTCDate(later.getUTCDate() + 7);
+    await page.fill('#meal-day', later.toISOString().slice(0, 10));
+    await page.click('.modal [type=submit]');
+    await page.waitForFunction(() => document.querySelectorAll('.meal').length === 1);
+    await page.click('[aria-label="Week after"]');
+    await page.locator('.meal', { hasText: 'Pancakes' }).waitFor();
+    await page.click('[aria-label="Change Pancakes"]');
+    await page.fill('#meal-day', day);
+    await page.click('.modal [type=submit]');
+    await page.waitForFunction(() => document.querySelectorAll('.meal').length === 0);
+    await page.click('.week-nav >> text=This week');
+    await page.waitForFunction(() => document.querySelectorAll('.meal').length === 2);
+  });
+  await step('shop for the week with amounts added up', page, async () => {
+    await page.click('#plan-shop');
+    const needs = () => page.locator('#plan-needs .t').allInnerTexts();
+    await page.locator('#plan-needs [data-need]').first().waitFor();
+    assert.deepEqual((await needs()).sort(), ['1 cup milk', '4 eggs', '5 cups flour', '6 bananas']);
+    await shot(page, '102-plan-shop', false);
+    await page.locator('#plan-needs li', { hasText: 'milk' }).locator('input').uncheck();
+    await page.click('.modal [data-save]');
+    await page.locator('.toast button', { hasText: 'View list' }).click();
+    await page.locator('.shop-list .t', { hasText: '5 cups flour' }).waitFor();
+    assert.deepEqual((await page.locator('.shop-list .t').allInnerTexts()).sort(), ['4 eggs', '5 cups flour', '6 bananas']);
+    await page.fill('#new', '1 egg');
+    await page.click('#add button');
+    await page.locator('.shop-list .t', { hasText: '5 eggs' }).waitFor();
+    await shot(page, '103-shop-combined');
+    await page.locator('.shop-list li', { hasText: '5 eggs' }).locator('label').click();
+    await page.locator('.shop-group', { hasText: 'In the cart (1)' }).waitFor();
+    await page.waitForTimeout(1200);
+    await page.reload();
+    await page.locator('.shop-list li.checked', { hasText: '5 eggs' }).waitFor();
+    await page.click('[data-how=recipe]');
+    await page.locator('.shop-group', { hasText: 'Banana Bread' }).waitFor();
+    await page.locator('.shop-group', { hasText: 'In the cart (3)' }).waitFor();
+    await page.click('[data-how=combined]');
+    await page.click('[aria-label="Remove 5 cups flour"]');
+    await page.waitForFunction(() => !document.querySelector('.shop-list').textContent.includes('flour'));
+    // Shopping again: recipes already on the list start unticked.
+    await page.goto(BASE + '/#/plan');
+    await page.click('#plan-shop');
+    await page.locator('[data-meal]').first().waitFor();
+    assert.equal(await page.locator('[data-meal]:checked').count(), 0);
+    await page.click('.modal [data-close]');
+  });
+  await step('timers run while cooking, and ring', page, async () => {
+    await page.click('.meal a:has-text("Banana Bread")');
+    await page.locator('.ing-list', { hasText: '3 cups flour' }).waitFor(); // opens at the planned size
+    await page.click('text=Start cooking');
+    await page.clock.install();
+    await page.click('text=Start 50 min timer');
+    await page.locator('.timer .time', { hasText: /^(50:00|49:5\d)$/ }).waitFor();
+    await page.click('[data-set-timer]');
+    await page.fill('#prompt-input', '1:30');
+    await page.keyboard.press('ArrowLeft');
+    await page.click('.modal [type=submit]');
+    await page.waitForFunction(() => document.querySelectorAll('.timer').length === 2);
+    await shot(page, '104-timers', false);
+    const covers = await page.evaluate(() => { const a = document.querySelector('.timers').getBoundingClientRect(); const b = document.querySelector('.cook-foot').getBoundingClientRect(); return a.bottom > b.top; });
+    assert.equal(covers, false, 'timers do not cover the buttons');
+    await page.clock.runFor(95000);
+    await page.locator('.timer.done', { hasText: 'Time’s up' }).waitFor();
+    await shot(page, '105-timer-done', false);
+    await page.locator('.timer.done [data-stop]').click();
+    await page.locator('.timer [data-pause]').click();
+    const held = await page.locator('.timer .time').innerText();
+    await page.clock.runFor(5000);
+    assert.equal(await page.locator('.timer .time').innerText(), held, 'paused');
+    await page.locator('.cook-mode [data-close]').first().click();
+    await page.reload();
+    await page.locator('.timer .time', { hasText: held }).waitFor(); // still there after a reload
+    await shot(page, '106-timer-on-page', false);
+    await page.locator('.timer [data-stop]').click();
+    await page.waitForFunction(() => !document.querySelector('.timers'));
+  });
+  await step('clean up the planner account', page, () => deleteAccount(page, 'plannerpass1'));
+  await page.context().close();
+}
+
+if (want(11)) {
+  console.log('\nScenario 11: Sorting many recipes into categories at once');
+  const page = await newPage('sorter');
+  const names = async () => (await page.locator('.recipe-card h3').allInnerTexts()).sort();
+  const shown = (n) => page.waitForFunction((k) => document.querySelectorAll('.recipe-card').length === k, n);
+  await step('move several recipes, then undo', page, async () => {
+    await signUp(page, 'Sorty', 'sorter', 'sorterpass1');
+    for (const t of ['Alpha', 'Beta', 'Gamma']) await typeIn(page, { title: t, ingredients: '1 egg' });
+    await page.goto(BASE + '/#/');
+    await shown(3);
+    await page.click('#select');
+    await page.click('.recipe-card:has-text("Alpha")');
+    await page.click('.recipe-card:has-text("Beta")');
+    assert.match(page.url(), /#\/$/, 'tapping selects instead of opening');
+    await page.locator('.select-bar', { hasText: '2 selected' }).waitFor();
+    await shot(page, '110-select');
+    await page.click('[data-change]');
+    await page.click('#bulk-cats .chip:has-text("Desserts")');
+    await page.fill('#bulk-new', 'Party food');
+    await shot(page, '111-bulk-category', false);
+    await page.click('.modal [type=submit]');
+    await toast(page, 'Changed 2 recipes');
+    await page.click('#chips .chip:has-text("Party food")');
+    await shown(2);
+    assert.deepEqual(await names(), ['Alpha', 'Beta']);
+    await page.click('#chips .chip:has-text("Desserts")');
+    await page.locator('.toast button', { hasText: 'Undo' }).click();
+    await toast(page, 'Put back');
+    await page.click('#chips .chip:has-text("All")');
+    await shown(3);
+    await page.click('#chips .chip:has-text("All")');
+    assert.equal(await page.locator('#chips .chip:has-text("Desserts")').count(), 0);
+  });
+  await step('select all, add, take out, and only what is shown', page, async () => {
+    const change = async (mode, cat) => {
+      await page.click('[data-change]');
+      await page.selectOption('#bulk-mode', mode);
+      await page.click(`#bulk-cats .chip:has-text("${cat}")`);
+      await page.click('.modal [type=submit]');
+      await page.waitForFunction(() => !document.querySelector('.modal') && document.querySelector('.select-bar').hidden);
+    };
+    await page.click('#select');
+    await page.click('[data-all]');
+    await change('add', 'Sides');
+    await page.locator('#chips .chip:has-text("Sides")', { hasText: '3' }).waitFor();
+    await page.click('#select');
+    await page.click('.recipe-card:has-text("Gamma")');
+    await change('add', 'Salads');
+    await page.click('#chips .chip:has-text("Sides")');
+    await shown(3);
+    await page.click('#select');
+    await page.click('[data-all]');
+    await page.fill('#q', 'Gamma');
+    await shown(1);
+    await page.locator('.select-bar', { hasText: '1 selected' }).waitFor();
+    await change('remove', 'Sides');
+    await page.fill('#q', '');
+    await shown(2);
+    assert.deepEqual(await names(), ['Alpha', 'Beta']);
+    await page.click('#chips .chip:has-text("Salads")');
+    await shown(1);
+    assert.deepEqual(await names(), ['Gamma']);
+  });
+  await step('works in the list view with the keyboard', page, async () => {
+    await page.click('#chips .chip:has-text("All")');
+    await page.click('[data-view=text]');
+    await page.click('#select');
+    await page.locator('.recipe-line').first().focus();
+    await page.keyboard.press(' ');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.locator('.select-bar', { hasText: '2 selected' }).waitFor();
+    await shot(page, '112-select-list');
+    await page.click('#select');
+    await page.locator('.recipe-line').first().click();
+    await page.locator('.recipe-info h1').waitFor();
+  });
+  await step('clean up the sorter account', page, () => deleteAccount(page, 'sorterpass1'));
+  await page.context().close();
+}
+
 await browser.close();
 
 // Safety net: delete any test account a failed step left behind.
 const SUPA = 'https://nlaqojnjghyorpvebndb.supabase.co';
 const PUB = 'sb_publishable_YZeko-X8eAsIEa8NVifgFQ_ggt9rAbr';
 const TEST_ACCOUNTS = [['dad', 'smokehouse1'], ['dad', 'grillmaster'], ['bob', 'bobspassword'], ['tab', 'tabletpass'],
-  ['grandpa', 'sharepass1'], ['kid', 'kidpass123'], ['famdad', 'famdadpass1'], ['famme', 'fammepass1'], ['famstranger', 'strangerpass1'], ['importer', 'importpass1']];
+  ['grandpa', 'sharepass1'], ['kid', 'kidpass123'], ['famdad', 'famdadpass1'], ['famme', 'fammepass1'], ['famstranger', 'strangerpass1'], ['importer', 'importpass1'],
+  ['grandma', 'cardspass1'], ['tweaker', 'tweakpass1'], ['online', 'onlinepass1'], ['planner', 'plannerpass1'], ['sorter', 'sorterpass1']];
 let leftovers = 0;
 for (const [who, password] of TEST_ACCOUNTS) {
-  const res = await fetch(`${SUPA}/auth/v1/token?grant_type=password`, {
+  const signIn = () => fetch(`${SUPA}/auth/v1/token?grant_type=password`, {
     method: 'POST', headers: { apikey: PUB, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email(who), password }),
   });
+  let res = await signIn();
+  // Too many sign-ins at once: wait, so no test account is left behind.
+  for (let i = 0; res.status === 429 && i < 6; i++) { await new Promise((r) => { setTimeout(r, 10000); }); res = await signIn(); }
   if (!res.ok) continue;
   const { access_token } = await res.json();
   const del = await fetch(`${SUPA}/functions/v1/delete-account`, { method: 'POST', headers: { apikey: PUB, Authorization: `Bearer ${access_token}` } });

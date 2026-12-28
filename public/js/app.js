@@ -13,6 +13,8 @@ import { renderAccount } from './views/account.js';
 import { renderShared } from './views/shared.js';
 import { renderImportFiles } from './views/import-files.js';
 import { renderCards } from './views/cards.js';
+import { renderPlan } from './views/plan.js';
+import './timers.js';
 import { renderFamily, renderFriendBox, renderFriendRecipe } from './views/family.js';
 
 const app = document.getElementById('app');
@@ -36,6 +38,7 @@ const routes = [
   { path: /^\/recipe\/(\d+)$/, view: renderRecipe, nav: 'recipes' },
   { path: /^\/recipe\/(\d+)\/edit$/, view: renderEditor, nav: 'recipes' },
   { path: /^\/recipe\/(\d+)\/cook$/, view: (ctx) => renderRecipe({ ...ctx, cook: true }), nav: 'recipes' },
+  { path: /^\/plan$/, view: renderPlan, nav: 'plan' },
   { path: /^\/shopping$/, view: renderShopping, nav: 'shopping' },
   { path: /^\/categories$/, view: renderCategories, nav: 'recipes' },
   { path: /^\/account$/, view: renderAccount, nav: 'account' },
@@ -48,6 +51,7 @@ const routes = [
 
 const NAV = [
   { key: 'recipes', href: '#/', label: 'Recipes', icon: 'book' },
+  { key: 'plan', href: '#/plan', label: 'Meal plan', short: 'Plan', icon: 'calendar' },
   { key: 'add', href: '#/add', label: 'Add recipe', short: 'Add', icon: 'plus' },
   { key: 'shopping', href: '#/shopping', label: 'Shopping list', short: 'Shopping', icon: 'cart' },
   { key: 'account', href: '#/account', label: 'Account', icon: 'user' },
@@ -60,7 +64,7 @@ function renderNav(active) {
   top.hidden = !show;
   tab.hidden = !show;
   if (!show) return;
-  top.innerHTML = NAV.map((n) => `<a href="${n.href}" data-link class="${n.key === active ? 'active' : ''} ${n.key === 'add' ? 'add-link' : ''}">${icon(n.icon)}<span>${n.label}</span></a>`).join('');
+  top.innerHTML = NAV.map((n) => `<a href="${n.href}" data-link class="${n.key === active ? 'active' : ''} ${n.key === 'add' ? 'add-link' : ''}">${icon(n.icon)}<span class="${n.short ? 'long' : ''}">${n.label}</span>${n.short ? `<span class="short">${n.short}</span>` : ''}</a>`).join('');
   tab.innerHTML = NAV.map((n) => n.key === 'add'
     ? `<a href="${n.href}" data-link class="add-tab ${n.key === active ? 'active' : ''}"><span class="bubble">${icon(n.icon)}</span><span>${n.short}</span></a>`
     : `<a href="${n.href}" data-link class="${n.key === active ? 'active' : ''}">${icon(n.icon)}<span>${n.short || n.label}</span></a>`).join('');

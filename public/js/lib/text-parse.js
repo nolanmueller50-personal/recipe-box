@@ -8,7 +8,7 @@ const TAIL = String.raw`\s*(?:\([^)]{0,40}\))?\s*:?\s*$`;
 export const ING_HEAD = new RegExp(String.raw`^\s*(?:ingredients?(?: list)?|what you(?:'|’)?ll need|you(?:'|’)?ll need|you will need|shopping list)` + TAIL, 'i');
 export const INS_HEAD = new RegExp(String.raw`^\s*(?:instructions?|directions?|method|preparation|procedure|steps|how to make(?: it)?|to make)` + TAIL, 'i');
 export const NOTES_HEAD = new RegExp(String.raw`^\s*(?:notes?|recipe notes?|tips?|cook(?:'|’)?s notes?|variations?)` + TAIL, 'i');
-export const SKIP_HEAD = /^\s*(?:nutrition(?:al)?(?: facts| info(?:rmation)?)?|equipment|did you make (?:this|it)|comments?|reviews?|leave a (?:comment|review|reply)|rate this recipe|related recipes|(?:show )?nutrition facts|you (?:may|might) (?:also )?like|enter your email|newsletter|showing items|more recipes|(?:toggle )?cook mode|prevent screen|shop (?:this )?recipe|top tips?|keyword|course|cuisine|author|calories)\b.*$/i;
+export const SKIP_HEAD = /^\s*(?:nutrition(?:al)?(?: facts| info(?:rmation)?)?|equipment|(?:kitchen )?utensils|did you make (?:this|it)|comments?|reviews?|leave a (?:comment|review|reply)|rate this recipe|related recipes|(?:show )?nutrition facts|you (?:may|might) (?:also )?like|enter your email|newsletter|showing items|more recipes|(?:toggle )?cook mode|prevent screen|shop (?:this )?recipe|top tips?|keyword|course|cuisine|author|calories)\b.*$/i;
 export const SERVES = /^\s*(?:serves|servings?|yield|yields|makes)\s*:?\s*(.+)$/i;
 // "Prep time: 15 min", "Cook: 1 hour", "Ready in 30 minutes" (but not a step like "Bake for 10 minutes").
 export const TIME = /^\s*(prep|preparation|cook|cooking|bake|baking|total|ready in)(?:\s*time\s*:?|\s*:|(?<=ready in))\s*(.+)$/i;

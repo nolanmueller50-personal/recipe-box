@@ -1,5 +1,5 @@
 // Read many recipe files at once: Word documents (.docx, which is what Google Drive
-// gives you when you download Google Docs), plain text, and .zip files of them.
+// gives you when you download Google Docs), PDFs, plain text, and .zip files of them.
 import { loadScript } from './load-script.js';
 import { parseRecipeText } from './lib/text-parse.js';
 
@@ -7,11 +7,13 @@ const MAMMOTH = ['https://cdn.jsdelivr.net/npm/mammoth@1.13.1/mammoth.browser.mi
 const JSZIP = ['https://cdn.jsdelivr.net/npm/jszip@3.10.2/dist/jszip.min.js', 'sha384-DdGlNq+wVXAn83gXqwyeFHB7iyXy6L0rLrNzgDmhKWPjiJLg9vj6qosYmZmkMfQ+', 'JSZip'];
 
 const MAX_FILES = 1000;
+const MAX_SCANNED = 40; // scanned PDF pages take a while each
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
 const kindOf = (name) => {
   const ext = name.toLowerCase().split('.').pop();
   if (ext === 'docx') return 'docx';
+  if (ext === 'pdf') return 'pdf';
   if (ext === 'txt' || ext === 'md' || ext === 'text') return 'text';
   if (ext === 'zip') return 'zip';
   return null;
@@ -21,9 +23,9 @@ const baseName = (name) => name.split(/[\\/]/).pop().replace(/\.[^.]+$/, '').rep
 const GENERIC_NAME = /^(untitled( document)?|document\s*\d*|new document|doc\d*|recipe)$/i;
 // A first line that reads like a sentence isn't a title ("Dad said the secret is...").
 const sentenceLike = (t) => t.split(/\s+/).length > 8 || /[.!?]$/.test(t);
-const unsupported = (name) => (/\.(doc|pdf|pages|odt|rtf)$/i.test(name)
+const unsupported = (name) => (/\.(doc|pages|odt|rtf)$/i.test(name)
   ? 'this file type isn\u2019t supported yet (save it as .docx or .txt)'
-  : 'not a Word or text file');
+  : 'not a PDF, Word or text file');
 // Skip hidden files and Word's temporary "~$..." files.
 const junk = (name) => {
   const leaf = name.split(/[\\/]/).pop();
@@ -76,6 +78,10 @@ function draftFrom(name, text) {
   const firstLine = text.split('\n').map((l) => l.trim()).find(Boolean) || '';
   const parsedOk = draft.title && draft.title.length <= 90 && !sentenceLike(firstLine === draft.title || firstLine.startsWith(draft.title) ? firstLine : draft.title);
   if (!parsedOk && fileTitle && !GENERIC_NAME.test(fileTitle)) draft.title = fileTitle;
+  return withProblems(draft, text);
+}
+
+function withProblems(draft, text) {
   if (!draft.title) draft.title = 'Untitled recipe';
   const problems = [];
   if (!draft.ingredients.length) problems.push('no ingredients found');
@@ -86,8 +92,23 @@ function draftFrom(name, text) {
   return { draft, problems };
 }
 
+/** The recipes in one PDF, ready to review. */
+async function pdfItems(e, onProgress, scanned) {
+  const { readPdf } = await import('./pdf-read.js');
+  const { recipes, pages, unread } = await readPdf(await e.read(), { onProgress, scanned });
+  const useful = (r) => r.draft.ingredients.length || r.draft.instructions.length;
+  const fileTitle = GENERIC_NAME.test(baseName(e.name)) ? '' : baseName(e.name);
+  // A cover or list of contents isn't a recipe, unless there is nothing else.
+  const found = recipes.some(useful) ? recipes.filter(useful) : recipes.slice(0, 1);
+  const items = found.map(({ draft, text, from, to, scans }) => {
+    if (!draft.title || sentenceLike(draft.title)) draft.title = found.length > 1 ? `${fileTitle || 'Recipe'} (page ${from})` : fileTitle || draft.title;
+    return { name: pages > 1 ? `${e.name}, page ${from}${to > from ? `–${to}` : ''}` : e.name, ...withProblems(draft, text), imageBlob: null, scanBlobs: scans.slice(0, 20) };
+  });
+  return { items, note: unread ? `${unread} page${unread === 1 ? ' was' : 's were'} not read (up to ${MAX_SCANNED} scanned pages at a time)` : items.length ? '' : 'the document is empty' };
+}
+
 /**
- * Read the chosen files. Returns { items: [{ name, draft, problems, imageBlob }], skipped: [{ name, reason }] }.
+ * Read the chosen files. Returns { items: [{ name, draft, problems, imageBlob, scanBlobs }], skipped: [{ name, reason }] }.
  */
 export async function readRecipeFiles(fileList, onProgress) {
   const entries = []; // { name, size, read: () => Promise<ArrayBuffer|string> }
@@ -104,12 +125,12 @@ export async function readRecipeFiles(fileList, onProgress) {
         if (entry.dir || junk(entry.name)) continue;
         const k = kindOf(entry.name);
         if (!k || k === 'zip') { skipped.push({ name: entry.name, reason: unsupported(entry.name) }); continue; }
-        entries.push({ name: entry.name, kind: k, read: () => entry.async(k === 'docx' ? 'arraybuffer' : 'string') });
+        entries.push({ name: entry.name, kind: k, read: () => entry.async(k === 'text' ? 'string' : 'arraybuffer') });
       }
     } else if (kind) {
       if (junk(file.name)) continue;
       if (file.size > MAX_FILE_BYTES) { skipped.push({ name: file.name, reason: 'file is too large' }); continue; }
-      entries.push({ name: file.name, kind, read: () => (kind === 'docx' ? file.arrayBuffer() : file.text()) });
+      entries.push({ name: file.name, kind, read: () => (kind === 'text' ? file.text() : file.arrayBuffer()) });
     } else {
       skipped.push({ name: file.name, reason: unsupported(file.name) });
     }
@@ -119,10 +140,17 @@ export async function readRecipeFiles(fileList, onProgress) {
   }
 
   const items = [];
+  const scanned = { left: MAX_SCANNED };
   const mammoth = entries.some((e) => e.kind === 'docx') ? await loadScript(...MAMMOTH) : null;
   for (const [i, e] of entries.entries()) {
     onProgress?.(`Reading ${i + 1} of ${entries.length}: ${baseName(e.name)}`);
     try {
+      if (e.kind === 'pdf') {
+        const r = await pdfItems(e, (m) => onProgress?.(`Reading ${i + 1} of ${entries.length}: ${baseName(e.name)}${m ? `, ${m}` : ''}`), scanned);
+        items.push(...r.items);
+        if (r.note) skipped.push({ name: e.name, reason: r.note });
+        continue;
+      }
       let text;
       let image = null;
       if (e.kind === 'docx') {
@@ -134,8 +162,9 @@ export async function readRecipeFiles(fileList, onProgress) {
       if (!text.trim() && !image) { skipped.push({ name: e.name, reason: 'the document is empty' }); continue; }
       const { draft, problems } = draftFrom(e.name, text);
       items.push({ name: e.name, draft, problems, imageBlob: image ? await dataUrlToBlob(image) : null });
-    } catch {
-      skipped.push({ name: e.name, reason: "couldn't read this file" });
+    } catch (err) {
+      if (!err?.reason) console.warn(err);
+      skipped.push({ name: e.name, reason: err?.reason || "couldn't read this file" });
     }
   }
   items.sort((a, b) => a.draft.title.localeCompare(b.draft.title, undefined, { sensitivity: 'base' }));

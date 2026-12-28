@@ -43,7 +43,7 @@ export function renderAdd({ app }) {
       </a>
       <a class="add-option" href="#/add/files" data-link>
         <span class="oicon">${icon('file')}</span>
-        <div><strong>Import many files</strong><span>A folder of Google Docs, Word documents or text files, all at once.</span></div>
+        <div><strong>Import files</strong><span>PDFs, Google Docs, Word documents or text files. One, or a whole folder at once.</span></div>
       </a>
       <a class="add-option" href="#/add/manual" data-link>
         <span class="oicon">${icon('pencil')}</span>

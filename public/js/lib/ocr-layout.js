@@ -100,7 +100,9 @@ mixing mix mixture oats oil onion oven packed pan pepper place pour powder prehe
 teaspoon teaspoons tablespoon tablespoons top unsalted vanilla vinegar warm water well whisk white cloves cinnamon cheese chicken beef cold dry wet bowl skillet pot edges
 lemon lemons tomato tomatoes medium parmesan simmering
 cake cakes pie pies soup salad bread rice casserole pudding sauce potato potatoes bean beans corn dish pork ham fish shrimp apple apples banana chocolate more came
-buttermilk cornstarch meatballs saltwater eggnog stovetop overcook overcooked overnight panfry potpie hotpot ovenproof undercook topping toppings`.split(/\s+/));
+buttermilk cornstarch meatballs saltwater eggnog stovetop overcook overcooked overnight panfry potpie hotpot ovenproof undercook topping toppings
+saucepan saucepans stockpot stewpot pancake pancakes cupcake cupcakes cheesecake cheesecakes shortcake hotcakes fishcakes cornbread shortbread flatbread sweetbread applesauce buttercream saltines
+stirfry icebox lemongrass browned buttered salted peppered creamed coldcuts beanpot ovens hotdish potlid setup`.split(/\s+/));
 const SHORT_OK = new Set(['a', 'an', 'in', 'of', 'on', 'to', 'at', 'or', 'by', 'is', 'it', 'as', 'if']);
 
 function splitStuck(word) {

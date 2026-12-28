@@ -1,4 +1,4 @@
-import { api, esc, starsDisplay, recipeImage } from '../ui.js';
+import { api, esc, toast, modal, starsDisplay, recipeImage } from '../ui.js';
 import { icon } from '../icons.js';
 import { state, loadCategories } from '../state.js';
 import { formatMinutes } from '../lib/recipe-utils.js';
@@ -9,7 +9,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
   if (query.has('category')) { f.category = query.get('category'); f.favorite = false; }
   if (query.get('favorite') === '1') { f.favorite = true; f.category = ''; }
 
-  const categories = await loadCategories(true);
+  let categories = await loadCategories(true);
   if (!isCurrent()) return;
   const firstName = esc((state.user?.name || '').split(' ')[0]);
 
@@ -19,6 +19,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
       <span class="spacer"></span>
       <a class="btn small ghost" href="#/family" data-link id="family-link">${icon('user')} Family &amp; friends</a>
       <a class="btn small ghost" href="#/categories" data-link>${icon('tag')} Categories</a>
+      <button class="btn small ghost" type="button" id="select">${icon('check')} Select</button>
     </div>
     <div class="toolbar">
       <label class="search-box"><span class="sr-only">Search recipes</span>${icon('search')}
@@ -61,6 +62,107 @@ export async function renderLibrary({ app, query, isCurrent }) {
     });
   };
 
+  // ---------- choosing many recipes to put in a category ----------
+  let picked = null; // Set of recipe ids while selecting
+  let shown = [];
+  const idOf = (a) => Number(a.getAttribute('href').split('/').pop());
+  const results = app.querySelector('#results');
+  const selectBtn = app.querySelector('#select');
+  const bar = document.createElement('div');
+  bar.className = 'select-bar';
+  bar.hidden = true;
+  app.append(bar);
+  const showPicked = () => {
+    const on = Boolean(picked);
+    results.classList.toggle('picking', on);
+    results.querySelectorAll('a[data-link]').forEach((a) => {
+      if (!/#\/recipe\/\d+$/.test(a.getAttribute('href'))) return;
+      const yes = on && picked.has(idOf(a));
+      a.classList.toggle('picked', yes);
+      if (on) { a.setAttribute('role', 'checkbox'); a.setAttribute('aria-checked', yes); } else { a.removeAttribute('role'); a.removeAttribute('aria-checked'); }
+    });
+    selectBtn.innerHTML = on ? `${icon('x')} Stop selecting` : `${icon('check')} Select`;
+    bar.hidden = !on;
+    if (!on) return;
+    const all = shown.length > 0 && shown.every((id) => picked.has(id));
+    bar.innerHTML = `<strong role="status">${picked.size ? `${picked.size} selected` : 'Tap recipes to select them'}</strong>
+      <button type="button" class="btn small" data-all>${all ? 'Select none' : `Select all ${shown.length}`}</button>
+      <button type="button" class="btn small primary" data-change ${picked.size ? '' : 'disabled'}>${icon('tag')} Change category</button>`;
+    bar.querySelector('[data-all]').onclick = () => { shown.forEach((id) => (all ? picked.delete(id) : picked.add(id))); showPicked(); };
+    bar.querySelector('[data-change]').onclick = changeCategories;
+  };
+  const stop = () => { picked = null; showPicked(); };
+  selectBtn.onclick = () => { if (picked) stop(); else { picked = new Set(); showPicked(); } };
+  const pick = (e) => {
+    const a = picked && e.target.closest('a[data-link]');
+    if (!a || !/#\/recipe\/\d+$/.test(a.getAttribute('href'))) return;
+    e.preventDefault();
+    const id = idOf(a);
+    if (picked.has(id)) picked.delete(id); else picked.add(id);
+    showPicked();
+  };
+  results.addEventListener('click', pick);
+  results.addEventListener('keydown', (e) => { if (e.key === ' ') pick(e); });
+
+  const refresh = async () => {
+    categories = await loadCategories(true);
+    if (!isCurrent()) return;
+    renderChips();
+    await load();
+  };
+  const changeCategories = () => {
+    const ids = [...picked];
+    const n = `${ids.length} recipe${ids.length === 1 ? '' : 's'}`;
+    const m = modal(`<form>
+      <h2>Change category</h2>
+      <div class="field"><label for="bulk-mode">What to do with ${n}</label>
+        <select id="bulk-mode"><option value="replace">Move to</option><option value="add">Also add to</option><option value="remove">Take out of</option></select></div>
+      <div class="cat-picker chips-wrap" id="bulk-cats">${categories.map((c) => `<button type="button" class="chip" data-cat="${c.id}" aria-pressed="false">${esc(c.name)}</button>`).join('')}</div>
+      <div class="field mt"><label for="bulk-new">Or a new category</label><input type="text" id="bulk-new" maxlength="50" autocomplete="off"></div>
+      <p class="hint" id="bulk-hint"></p>
+      <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></div></form>`);
+    const cats = new Set();
+    const mode = m.el.querySelector('#bulk-mode');
+    const fresh = m.el.querySelector('#bulk-new');
+    const hint = () => {
+      fresh.closest('.field').hidden = mode.value === 'remove';
+      m.el.querySelector('#bulk-hint').textContent = { replace: 'They leave the categories they are in now.', add: 'They stay in the categories they are in now.', remove: 'The recipes themselves are kept.' }[mode.value];
+    };
+    hint();
+    mode.onchange = hint;
+    m.el.querySelectorAll('[data-cat]').forEach((b) => {
+      b.onclick = () => {
+        const id = Number(b.dataset.cat);
+        if (cats.has(id)) cats.delete(id); else cats.add(id);
+        b.classList.toggle('on', cats.has(id));
+        b.setAttribute('aria-pressed', cats.has(id));
+      };
+    });
+    m.el.querySelector('[data-close]').onclick = m.close;
+    m.el.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const name = mode.value === 'remove' ? '' : fresh.value.trim();
+      if (!cats.size && !name) { toast('Please choose a category.', { error: true }); return; }
+      const save = m.el.querySelector('[type=submit]');
+      save.classList.add('loading');
+      try {
+        if (name) cats.add((await api('/api/categories', { method: 'POST', body: { name } })).category.id);
+        const { before } = await api('/api/recipes/categories', { method: 'POST', body: { recipe_ids: ids, category_ids: [...cats], mode: mode.value } });
+        m.close();
+        toast(`Changed ${n}`, { action: 'Undo', timeout: 10000, onAction: async () => {
+          try {
+            await api('/api/recipes/categories', { method: 'POST', body: { undo: before } });
+            toast('Put back the way it was');
+            if (isCurrent()) await refresh();
+          } catch (ex) { toast(ex.message, { error: true }); }
+        } });
+        if (!isCurrent()) return;
+        stop();
+        await refresh();
+      } catch (ex) { save.classList.remove('loading'); toast(ex.message, { error: true }); }
+    };
+  };
+
   let seq = 0;
   const load = async () => {
     const my = ++seq;
@@ -73,6 +175,9 @@ export async function renderLibrary({ app, query, isCurrent }) {
     if (my !== seq || !isCurrent()) return;
     if (loose !== uncategorized) { uncategorized = loose; renderChips(); }
     app.querySelector('#count').textContent = total ? `(${total})` : '';
+    selectBtn.hidden = !total;
+    shown = recipes.map((r) => r.id);
+    if (picked) { for (const id of picked) if (!shown.includes(id)) picked.delete(id); showPicked(); }
     const box = app.querySelector('#results');
     if (!total) {
       box.innerHTML = `
@@ -99,6 +204,7 @@ export async function renderLibrary({ app, query, isCurrent }) {
       return;
     }
     box.innerHTML = recipesHtml(recipes, { letters: f.sort === 'az' });
+    if (picked) showPicked();
   };
   bindViewToggle(app, () => load());
 

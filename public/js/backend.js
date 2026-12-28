@@ -327,6 +327,82 @@ async function listRecipes(query) {
   };
 }
 
+/**
+ * Give many recipes a new set of categories. `wanted` maps recipe id -> category ids.
+ * New links are added before old ones are removed, so a dropped connection never leaves a recipe with less than it had.
+ */
+async function setManyCategories(wanted) {
+  const own = new Set((await categoriesFor()).map((c) => c.id));
+  const ids = [...wanted.keys()];
+  const before = new Map(ids.map((id) => [id, []]));
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    for (const r of await allRows(() => sb.from('recipe_categories').select('recipe_id, category_id').in('recipe_id', part).order('recipe_id').order('category_id'))) before.get(r.recipe_id).push(r.category_id);
+  }
+  const add = [];
+  const drop = new Map(); // category id -> recipe ids
+  for (const [id, cats] of wanted) {
+    const now = new Set(before.get(id));
+    const next = new Set(cats.filter((c) => own.has(c)));
+    for (const c of next) if (!now.has(c)) add.push({ recipe_id: id, category_id: c });
+    for (const c of now) if (!next.has(c)) drop.set(c, [...(drop.get(c) || []), id]);
+  }
+  for (let i = 0; i < add.length; i += 500) check(await sb.from('recipe_categories').insert(add.slice(i, i + 500)));
+  for (const [c, recipes] of drop) {
+    for (let i = 0; i < recipes.length; i += 200) check(await sb.from('recipe_categories').delete().eq('category_id', c).in('recipe_id', recipes.slice(i, i + 200)));
+  }
+  return before;
+}
+
+// ---------- meal plan ----------
+const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ''));
+const planFactor = (v) => { const n = Number(v); return n > 0 && n <= 100 ? Math.round(n * 1000) / 1000 : 1; };
+
+// Until the meal_plan table has been added to the database, the plan is kept on this
+// device. It moves to the account by itself the first time the table is there.
+const noTable = (error) => error?.code === 'PGRST205' || error?.code === '42P01';
+const planKey = (uid) => `rb-plan-${uid}`;
+const localPlan = (uid) => { try { return JSON.parse(localStorage.getItem(planKey(uid))) || []; } catch { return []; } };
+const saveLocalPlan = (uid, rows) => {
+  try { localStorage.setItem(planKey(uid), JSON.stringify(rows)); } catch { throw bad("This browser won't let the site save the plan. Private browsing may be on."); }
+};
+let planPlace = null; // { uid, device }
+async function planOnDevice(uid) {
+  if (planPlace?.uid === uid) return planPlace.device;
+  const { error } = await sb.from('meal_plan').select('id').limit(1);
+  if (error && !noTable(error)) check({ error }, "Couldn't open your meal plan. Please try again.");
+  if (error) { planPlace = { uid, device: true }; return true; }
+  const waiting = localPlan(uid);
+  if (waiting.length) {
+    const mine = new Set((await allRows(() => sb.from('recipes').select('id').order('id'))).map((r) => r.id));
+    const rows = waiting.filter((e) => !e.recipe_id || mine.has(e.recipe_id)).map(({ id, ...e }) => e);
+    if (rows.length) check(await sb.from('meal_plan').insert(rows));
+    localStorage.removeItem(planKey(uid));
+  }
+  planPlace = { uid, device: false };
+  return false;
+}
+
+async function planEntries(uid, from, to) {
+  if (!isDay(from) || !isDay(to)) throw bad('Please choose a week.');
+  const device = await planOnDevice(uid);
+  const [rows, [recipes]] = await Promise.all([
+    device ? localPlan(uid).filter((e) => e.planned_on >= from && e.planned_on <= to)
+      : sb.from('meal_plan').select('id, planned_on, recipe_id, note, factor').gte('planned_on', from).lte('planned_on', to).order('id').then(check),
+    recipeRows(),
+  ]);
+  const byId = new Map(recipes.map((r) => [r.id, r]));
+  const picture = (r) => r.image || r.scans?.[0] || null;
+  await signPaths(rows.map((e) => byId.get(e.recipe_id)).filter(Boolean).map(picture));
+  return {
+    device,
+    entries: rows.filter((e) => !e.recipe_id || byId.has(e.recipe_id)).map((e) => {
+      const r = byId.get(e.recipe_id);
+      return { ...e, factor: Number(e.factor) || 1, recipe: r ? { id: r.id, title: r.title, image: displayUrl(picture(r)), ingredients: r.ingredients || [] } : null };
+    }),
+  };
+}
+
 // ---------- shopping ----------
 async function shoppingItems() {
   const rows = check(await sb.from('shopping_items').select('id, text, checked, recipe_id, recipes(title)').order('checked').order('id'));
@@ -405,6 +481,16 @@ async function readPhotos(files, onProgress) {
   }
   // `pages` (text with positions) is only there when the main reader read every photo.
   return { text: texts.join('\n\n').trim(), pages: pages.length === files.length ? pages : null, confidence: files.length ? conf / files.length : 0 };
+}
+
+/** The words on each picture, one result per picture (for scanned PDF pages). */
+export async function readPages(files, onProgress) {
+  const out = [];
+  for (const f of files) {
+    const { text, pages } = await readPhotos([f], onProgress);
+    out.push({ text, boxes: pages?.[0] || null });
+  }
+  return out;
 }
 
 /** Photos are read at full size, but a smaller copy ("scans") is what gets saved. */
@@ -683,6 +769,28 @@ on('GET', /^\/api\/recipes\/match$/, async ({ query }) => {
   const found = (url && rows.find((r) => page(r.source_url) === url)) || (title && rows.find((r) => plain(r.title) === title));
   return { match: found ? { id: found.id, title: found.title } : null };
 });
+// Change the categories of many recipes at once. mode: add, replace or remove.
+// Answers with what they had before, which can be sent back as `undo`.
+on('POST', /^\/api\/recipes\/categories$/, async ({ body }) => {
+  await requireUid();
+  const nums = (v) => [...new Set((Array.isArray(v) ? v : []).map(Number).filter(Number.isInteger))];
+  if (Array.isArray(body?.undo)) {
+    await setManyCategories(new Map(body.undo.map((r) => [Number(r.id), nums(r.category_ids)])));
+    return { ok: true };
+  }
+  const picked = nums(body?.category_ids);
+  const chosen = new Set(nums(body?.recipe_ids));
+  if (!chosen.size) throw bad('Please choose at least one recipe.');
+  if (!picked.length && body?.mode !== 'replace') throw bad('Please choose at least one category.');
+  const [rows] = await recipeRows();
+  const wanted = new Map(rows.filter((r) => chosen.has(r.id)).map((r) => {
+    const now = (r.recipe_categories || []).map((x) => x.category_id);
+    if (body.mode === 'replace') return [r.id, picked];
+    return [r.id, body.mode === 'remove' ? now.filter((c) => !picked.includes(c)) : [...new Set([...now, ...picked])]];
+  }));
+  const before = await setManyCategories(wanted);
+  return { changed: wanted.size, before: [...before].map(([id, category_ids]) => ({ id, category_ids })) };
+});
 on('GET', /^\/api\/recipes\/(\w+)$/, async ({ m }) => { await requireUid(); await rawRecipe(m[1]); return { recipe: await hydrate(m[1]) }; });
 on('POST', /^\/api\/recipes$/, async ({ body }) => {
   const uid = await requireUid();
@@ -893,12 +1001,26 @@ on('DELETE', /^\/api\/cooks\/(\d+)$/, async ({ m }) => {
 on('GET', /^\/api\/shopping$/, async () => { await requireUid(); return { items: await shoppingItems() }; });
 on('POST', /^\/api\/shopping$/, async ({ body }) => {
   await requireUid();
+  // Items from several recipes at once (a week of the meal plan).
+  if (Array.isArray(body?.entries)) {
+    const rows = body.entries.map((e) => ({ text: str(e?.text, 500), recipe_id: Number(e?.recipe_id) || null })).filter((e) => e.text).slice(0, 1000);
+    if (!rows.length) throw bad('Nothing to add.');
+    check(await sb.from('shopping_items').insert(rows));
+    return { items: await shoppingItems() };
+  }
   const items = strList(body?.items, 300, 500);
   if (!items.length) throw bad('Nothing to add.');
   let recipeId = null;
   if (body?.recipe_id) recipeId = (await rawRecipe(body.recipe_id)).id;
   check(await sb.from('shopping_items').insert(items.map((text) => ({ text, recipe_id: recipeId }))));
   return { items: await shoppingItems() };
+});
+// Tick or remove several at once (the same ingredient from different recipes).
+on('PATCH', /^\/api\/shopping$/, async ({ body }) => {
+  await requireUid();
+  const ids = (body?.ids || []).map(Number).filter(Number.isInteger).slice(0, 500);
+  if (ids.length) check(await sb.from('shopping_items').update({ checked: Boolean(body.checked) }).in('id', ids));
+  return { ok: true };
 });
 on('PATCH', /^\/api\/shopping\/(\d+)$/, async ({ m, body }) => {
   await requireUid();
@@ -917,9 +1039,41 @@ on('DELETE', /^\/api\/shopping\/(\d+)$/, async ({ m }) => {
 on('DELETE', /^\/api\/shopping$/, async ({ query }) => {
   const uid = await requireUid();
   let q = sb.from('shopping_items').delete().eq('user_id', uid);
+  const ids = query.get('ids');
+  if (ids != null) q = q.in('id', ids.split(',').map(Number).filter(Number.isInteger));
   if (query.get('checked') === '1') q = q.eq('checked', true);
   check(await q);
   return { items: await shoppingItems() };
+});
+
+// meal plan
+on('GET', /^\/api\/plan$/, async ({ query }) => planEntries(await requireUid(), query.get('from'), query.get('to')));
+on('POST', /^\/api\/plan$/, async ({ body }) => {
+  const uid = await requireUid();
+  const row = { planned_on: body?.planned_on, recipe_id: Number(body?.recipe_id) || null, note: str(body?.note, 200), factor: planFactor(body?.factor) };
+  if (!isDay(row.planned_on)) throw bad('Please choose a day.');
+  if (!row.recipe_id && !row.note) throw bad('Please choose a recipe or type what you are having.');
+  if (row.recipe_id) row.recipe_id = (await rawRecipe(row.recipe_id)).id;
+  if (await planOnDevice(uid)) {
+    const rows = localPlan(uid);
+    saveLocalPlan(uid, [...rows, { ...row, id: Math.max(0, ...rows.map((e) => e.id)) + 1 }]);
+  } else check(await sb.from('meal_plan').insert(row));
+  return { ok: true };
+});
+on('PATCH', /^\/api\/plan\/(\d+)$/, async ({ m, body }) => {
+  const uid = await requireUid();
+  const patch = {};
+  if ('planned_on' in body) { if (!isDay(body.planned_on)) throw bad('Please choose a day.'); patch.planned_on = body.planned_on; }
+  if ('factor' in body) patch.factor = planFactor(body.factor);
+  if (await planOnDevice(uid)) saveLocalPlan(uid, localPlan(uid).map((e) => (e.id === Number(m[1]) ? { ...e, ...patch } : e)));
+  else if (!check(await sb.from('meal_plan').update(patch).eq('id', m[1]).select('id')).length) throw notFound('Meal');
+  return { ok: true };
+});
+on('DELETE', /^\/api\/plan\/(\d+)$/, async ({ m }) => {
+  const uid = await requireUid();
+  if (await planOnDevice(uid)) saveLocalPlan(uid, localPlan(uid).filter((e) => e.id !== Number(m[1])));
+  else check(await sb.from('meal_plan').delete().eq('id', m[1]));
+  return { ok: true };
 });
 
 // importing
@@ -979,8 +1133,9 @@ export async function backend(path, { method = 'GET', body, form, onProgress } =
     const m = url.pathname.match(r.pattern);
     if (!m) continue;
     // Forget the saved list before and after a change, so it never shows old recipes.
-    if (method !== 'GET') listCache = null;
-    try { return await r.fn({ m, body, form, query: url.searchParams, onProgress }); } finally { if (method !== 'GET') listCache = null; }
+    const changes = method !== 'GET' && !/^\/api\/(?:plan|shopping)/.test(url.pathname);
+    if (changes) listCache = null;
+    try { return await r.fn({ m, body, form, query: url.searchParams, onProgress }); } finally { if (changes) listCache = null; }
   }
   throw new HttpError(404, 'Not found.');
 }
