@@ -5,13 +5,13 @@
 import { normalizeFractions, parseDuration, parseQuantity } from './recipe-utils.js';
 
 const TAIL = String.raw`\s*(?:\([^)]{0,40}\))?\s*:?\s*$`;
-const ING_HEAD = new RegExp(String.raw`^\s*(?:ingredients?(?: list)?|what you(?:'|’)?ll need|you(?:'|’)?ll need|you will need|shopping list)` + TAIL, 'i');
-const INS_HEAD = new RegExp(String.raw`^\s*(?:instructions?|directions?|method|preparation|procedure|steps|how to make(?: it)?|to make)` + TAIL, 'i');
-const NOTES_HEAD = new RegExp(String.raw`^\s*(?:notes?|recipe notes?|tips?|cook(?:'|’)?s notes?|variations?)` + TAIL, 'i');
-const SKIP_HEAD = /^\s*(?:nutrition(?:al)?(?: facts| info(?:rmation)?)?|equipment|did you make (?:this|it)|comments?|reviews?|leave a (?:comment|review|reply)|rate this recipe|related recipes|you (?:may|might) also like|more recipes|keyword|course|cuisine|author|calories)\b.*$/i;
-const SERVES = /^\s*(?:serves|servings?|yield|yields|makes)\s*:?\s*(.+)$/i;
+export const ING_HEAD = new RegExp(String.raw`^\s*(?:ingredients?(?: list)?|what you(?:'|’)?ll need|you(?:'|’)?ll need|you will need|shopping list)` + TAIL, 'i');
+export const INS_HEAD = new RegExp(String.raw`^\s*(?:instructions?|directions?|method|preparation|procedure|steps|how to make(?: it)?|to make)` + TAIL, 'i');
+export const NOTES_HEAD = new RegExp(String.raw`^\s*(?:notes?|recipe notes?|tips?|cook(?:'|’)?s notes?|variations?)` + TAIL, 'i');
+export const SKIP_HEAD = /^\s*(?:nutrition(?:al)?(?: facts| info(?:rmation)?)?|equipment|did you make (?:this|it)|comments?|reviews?|leave a (?:comment|review|reply)|rate this recipe|related recipes|you (?:may|might) also like|more recipes|keyword|course|cuisine|author|calories)\b.*$/i;
+export const SERVES = /^\s*(?:serves|servings?|yield|yields|makes)\s*:?\s*(.+)$/i;
 // "Prep time: 15 min", "Cook: 1 hour", "Ready in 30 minutes" (but not a step like "Bake for 10 minutes").
-const TIME = /^\s*(prep|preparation|cook|cooking|bake|baking|total|ready in)(?:\s*time\s*:?|\s*:|(?<=ready in))\s*(.+)$/i;
+export const TIME = /^\s*(prep|preparation|cook|cooking|bake|baking|total|ready in)(?:\s*time\s*:?|\s*:|(?<=ready in))\s*(.+)$/i;
 const UNITS = /\b(cups?|c\.|tbsps?|tablespoons?|tbs|tsps?|teaspoons?|oz|ounces?|lbs?|pounds?|grams?|g|kg|ml|l|liters?|litres?|pinch|dash|cloves?|cans?|packages?|pkg|sticks?|slices?|quarts?|qt|pints?|pt|gallons?|large|medium|small|whole|bunch|handful)\b/i;
 
 const BULLET = /^\s*(?:[-–—•*·●○▪◦‣⁃▢□☐✓✔]|\[\s?\])\s*/;
@@ -42,7 +42,7 @@ function looksLikeStep(line) {
 
 const stripBullet = (line) => line.replace(BULLET, '').trim();
 
-function mergeSteps(lines) {
+export function mergeSteps(lines) {
   // Join lines that were wrapped (common with OCR and copy/paste from PDFs).
   const steps = [];
   const numbered = lines.some((l) => STEP_NUM.test(l));

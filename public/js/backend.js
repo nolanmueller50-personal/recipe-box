@@ -5,6 +5,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { parseRecipeText, parseSection } from './lib/text-parse.js';
+import { recipesFromPhotos, sectionFromPhotos } from './lib/photo-recipe.js';
 import { layoutText } from './lib/ocr-layout.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
@@ -349,7 +350,7 @@ async function ocr(blob, onStage) {
       jobs.set(id, { resolve, reject, onStage });
       worker.postMessage({ id, blob });
     });
-    return { text: layoutText(r.results), confidence: r.confidence * 100 };
+    return { results: r.results, text: layoutText(r.results), confidence: r.confidence * 100 };
   } catch (e) {
     console.warn('Using the basic photo reader:', e);
     return basicOcr(blob, onStage);
@@ -359,6 +360,7 @@ async function ocr(blob, onStage) {
 /** Read several photos. onProgress gets a short message to show. */
 async function readPhotos(files, onProgress) {
   const texts = [];
+  const pages = [];
   let conf = 0;
   for (const [i, f] of files.entries()) {
     const page = files.length > 1 ? ` (photo ${i + 1} of ${files.length})` : '';
@@ -366,17 +368,21 @@ async function readPhotos(files, onProgress) {
       ? `Getting the photo reader ready, first time only… ${Math.round(p * 100)}%`
       : `Reading the text${page}…`));
     texts.push(r.text);
+    if (r.results) pages.push(r.results);
     conf += r.confidence;
   }
-  return { text: texts.join('\n\n').trim(), confidence: files.length ? conf / files.length : 0 };
+  // `pages` (text with positions) is only there when the main reader read every photo.
+  return { text: texts.join('\n\n').trim(), pages: pages.length === files.length ? pages : null, confidence: files.length ? conf / files.length : 0 };
 }
 
+/** Photos are read at full size, but a smaller copy ("scans") is what gets saved. */
 async function photosFrom(form) {
   const files = form ? form.getAll('images') : [];
   if (!files.length) throw bad('Please choose at least one photo.');
   if (files.length > 8) throw bad('Too many photos at once (8 max).');
   for (const f of files) if (!(await sniff(f))) throw bad('One of those files is not a supported image (use JPG, PNG, WebP or GIF).');
-  return files;
+  const small = form.getAll('scans');
+  return { files, keep: small.length ? small : files };
 }
 
 // ---------- backup ----------
@@ -890,32 +896,33 @@ on('POST', /^\/api\/import\/text$/, async ({ body }) => {
 // A photo of just the ingredients or just the instructions.
 on('POST', /^\/api\/import\/section$/, async ({ form, onProgress }) => {
   const uid = await requireUid();
-  const files = await photosFrom(form);
-  const { text } = await readPhotos(files, onProgress);
-  const lines = parseSection(text, form.get('section') === 'instructions' ? 'instructions' : 'ingredients');
+  const { files, keep } = await photosFrom(form);
+  const { text, pages } = await readPhotos(files, onProgress);
+  const section = form.get('section') === 'instructions' ? 'instructions' : 'ingredients';
+  const lines = pages ? sectionFromPhotos(pages, section) : parseSection(text, section);
   if (!lines.length) throw bad("We couldn't read any text in that photo. Try again closer up, in good light.");
   const scans = [];
-  for (const f of files) scans.push(await uploadBlob(uid, f));
+  for (const f of keep) scans.push(await uploadBlob(uid, f));
   await signPaths(scans);
   return { lines, scans: scans.map(displayUrl) };
 });
 on('POST', /^\/api\/import\/photos$/, async ({ form, onProgress }) => {
   const uid = await requireUid();
-  const files = await photosFrom(form);
+  const { files, keep } = await photosFrom(form);
   const scans = [];
-  for (const f of files) scans.push(await uploadBlob(uid, f));
-  const { text: ocrText, confidence: avg } = await readPhotos(files, onProgress);
-  const draft = parseRecipeText(ocrText, { ocr: true });
+  for (const f of keep) scans.push(await uploadBlob(uid, f));
+  const { text: ocrText, pages, confidence: avg } = await readPhotos(files, onProgress);
+  const recipes = pages ? recipesFromPhotos(pages) : [parseRecipeText(ocrText, { ocr: true })];
   let warning;
   if (!ocrText || ocrText.length < 20) {
     warning = "We couldn't read any text in that photo. Handwriting and blurry photos are hard to read. The photo is saved with the recipe, so you can type in the details below.";
   } else if (avg < 85) {
     warning = 'Parts of this photo were hard to read. Please check the recipe below and fix anything that looks wrong.';
   } else {
-    warning = 'Please check the recipe below. Photo reading is good but not perfect.';
+    warning = 'Please check the recipe below, especially the amounts. Photo reading is good but not perfect.';
   }
   await signPaths(scans);
-  return { draft: { ...draft, scans: scans.map(displayUrl), source_type: 'photo', method: 'ocr' }, ocr_text: ocrText, warning };
+  return { drafts: recipes.map((r) => ({ ...r, scans: scans.map(displayUrl), source_type: 'photo', method: 'ocr' })), ocr_text: ocrText, warning };
 });
 on('POST', /^\/api\/import\/backup$/, async ({ body }) => importBackup(await requireUid(), body));
 

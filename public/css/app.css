@@ -279,6 +279,7 @@ select { appearance: none; padding-right: 38px; background-image: url("data:imag
 .photo-strip .ph img { width: 100%; height: 100%; object-fit: cover; }
 .photo-strip .ph button { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(0,0,0,.6); color: #fff; cursor: pointer; display: grid; place-items: center; }
 .photo-strip .ph button svg { width: 16px; height: 16px; }
+.photo-strip .ph .crop-btn { top: auto; bottom: 6px; width: auto; height: 28px; border-radius: 999px; padding: 0 11px; font: inherit; font-size: .8rem; font-weight: 600; }
 .photo-strip .ph .num { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: .8rem; padding: 1px 8px; border-radius: 999px; }
 .photo-strip .add-more { display: grid; place-items: center; width: 120px; height: 150px; border-radius: 12px; border: 2px dashed var(--border); color: var(--muted); cursor: pointer; position: relative; text-align: center; font-size: .9rem; font-weight: 600; }
 .photo-strip .add-more input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
@@ -301,6 +302,22 @@ select { appearance: none; padding-right: 38px; background-image: url("data:imag
   display: flex; gap: 12px; justify-content: flex-end;
 }
 @media (max-width: 760px) { .sticky-actions { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); } }
+.crop { display: flex; justify-content: center; background: var(--surface-2); border-radius: var(--radius-sm); padding: 14px; overflow: hidden; }
+.crop-area { position: relative; line-height: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+.crop-area img { display: block; max-width: 100%; max-height: max(200px, calc(90vh - 330px)); max-height: max(200px, calc(90dvh - 330px)); pointer-events: none; }
+@media (max-width: 560px) { .crop ~ .actions .primary { order: -1; flex: 1 0 100%; } .crop ~ .actions { margin-top: 14px; } .crop ~ .actions .btn { flex-grow: 1; } }
+.crop-box { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 2000px rgba(30, 20, 10, .45); cursor: move; touch-action: none; }
+.crop { clip-path: inset(0 round 10px); }
+.crop-corner { position: absolute; width: 44px; height: 44px; touch-action: none; }
+.crop-corner::after { content: ""; position: absolute; inset: 11px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; }
+.crop-corner.tl { left: -22px; top: -22px; cursor: nwse-resize; }
+.crop-corner.br { right: -22px; bottom: -22px; cursor: nwse-resize; }
+.crop-corner.tr { right: -22px; top: -22px; cursor: nesw-resize; }
+.crop-corner.bl { left: -22px; bottom: -22px; cursor: nesw-resize; }
+.recipe-choices { display: grid; gap: 10px; }
+.recipe-choices button { display: grid; gap: 4px; text-align: left; font: inherit; color: var(--ink); background: var(--surface); border: 1.5px solid var(--border); border-radius: var(--radius-sm); padding: 14px 16px; cursor: pointer; }
+.recipe-choices button:hover { border-color: var(--accent); background: var(--surface-2); }
+.recipe-choices span { color: var(--muted); font-size: .9rem; }
 .label-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .photo-read { position: relative; overflow: hidden; }
 .photo-read input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }

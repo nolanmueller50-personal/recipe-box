@@ -2,6 +2,7 @@ import { api, esc, toast, shrinkImage } from '../ui.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
 import { navigate } from '../app.js';
+import { cropPhoto } from '../crop.js';
 import { siteBase } from '../backend.js';
 
 // Photos picked on the hub page are handed to the photo page through here.
@@ -165,11 +166,11 @@ export function renderAddPhoto({ app, isCurrent }) {
   const draw = (error = '') => {
     box.innerHTML = `
       <h1>Scan a recipe</h1>
-      <p class="muted">Take a clear, well-lit photo straight above the page. If the recipe continues on another page, add more photos in order.</p>
+      <p class="muted">Take a clear, well-lit photo straight above the page, as close as you can. If the recipe continues on another page, add more photos in order. If there are other recipes on the page, tap Crop to pick just one.</p>
       ${state.config.aiEnabled ? '' : `<div class="notice info">${icon('info')}<div>Printed and typed recipes read best. Handwritten cards are hard for the scanner, but you can still save the photo and type the recipe in.</div></div>`}
       ${error ? `<div class="error-box">${esc(error)}</div>` : ''}
       <div class="photo-strip">
-        ${files.map((f, i) => `<div class="ph"><img src="${urlFor(f)}" alt="Page ${i + 1}"><span class="num">Page ${i + 1}</span><button type="button" data-rm="${i}" aria-label="Remove page ${i + 1}">${icon('x')}</button></div>`).join('')}
+        ${files.map((f, i) => `<div class="ph"><img src="${urlFor(f)}" alt="Page ${i + 1}"><span class="num">Page ${i + 1}</span><button type="button" data-rm="${i}" aria-label="Remove page ${i + 1}">${icon('x')}</button><button type="button" class="crop-btn" data-crop-page="${i}">Crop</button></div>`).join('')}
         <label class="add-more">${icon('camera', 'style="width:28px;height:28px"')}<span>${files.length ? 'Take another' : 'Take photo'}</span><input type="file" accept="image/*" capture="environment" data-add></label>
         <label class="add-more">${icon('image', 'style="width:28px;height:28px"')}<span>${files.length ? 'Add from library' : 'Choose photos'}</span><input type="file" accept="image/*" multiple data-add></label>
       </div>
@@ -179,6 +180,13 @@ export function renderAddPhoto({ app, isCurrent }) {
       </div>`;
     box.querySelectorAll('[data-rm]').forEach((b) => {
       b.onclick = () => { files.splice(Number(b.dataset.rm), 1); draw(); };
+    });
+    box.querySelectorAll('[data-crop-page]').forEach((b) => {
+      b.onclick = async () => {
+        const i = Number(b.dataset.cropPage);
+        const cropped = await cropPhoto(files[i], { title: 'Crop to one recipe', hint: 'Drag the corners around the recipe you want.' });
+        if (cropped && isCurrent()) { files[i] = cropped; draw(); }
+      };
     });
     box.querySelectorAll('input[data-add]').forEach((input) => {
       input.onchange = () => {
@@ -192,6 +200,18 @@ export function renderAddPhoto({ app, isCurrent }) {
     box.querySelector('#keep').onclick = () => process(false);
   };
 
+  // A cookbook page often has more than one recipe on it.
+  const choose = (drafts, onPick) => {
+    box.innerHTML = `
+      <h1>Which recipe do you want?</h1>
+      <p class="muted">We found ${drafts.length} recipes in your photo. Pick one to check and save. If they got mixed together, go back and crop the photo to just one.</p>
+      <div class="recipe-choices">${drafts.map((d, i) => `<button type="button" data-pick-recipe="${i}">
+        <strong>${esc(d.title || 'Recipe without a name')}</strong>
+        <span>${esc((d.ingredients.length ? d.ingredients : d.instructions).slice(0, 4).join(', ').slice(0, 140) || 'No ingredients found')}</span></button>`).join('')}</div>`;
+    box.querySelectorAll('[data-pick-recipe]').forEach((b) => { b.onclick = () => onPick(drafts[Number(b.dataset.pickRecipe)]); });
+    window.scrollTo(0, 0);
+  };
+
   const process = async (read) => {
     box.innerHTML = `<div class="working"><div class="spinner"></div><h2>${read ? 'Reading your recipe…' : 'Saving your photo…'}</h2>
       <p id="stage">Preparing photo${files.length > 1 ? 's' : ''}…</p>${read ? '<p class="hint">The first scan on a device takes longer while the reader downloads (about 40 MB, so Wi-Fi is best).</p>' : ''}</div>`;
@@ -203,14 +223,22 @@ export function renderAddPhoto({ app, isCurrent }) {
       stage.textContent = read ? 'Uploading and getting the reader ready…' : 'Uploading…';
       if (read) {
         const form = new FormData();
-        blobs.forEach((b, i) => form.append('images', b, `page-${i + 1}.jpg`));
+        // Read at full detail (small fractions need it), save the smaller copy.
+        for (const f of files) form.append('images', await shrinkImage(f, 3200, 0.92), 'page.jpg');
+        blobs.forEach((b, i) => form.append('scans', b, `page-${i + 1}.jpg`));
         const res = await api('/api/import/photos', {
           method: 'POST',
           form,
           onProgress: (message) => { if (isCurrent()) stage.textContent = message; },
         });
         if (!isCurrent()) return;
-        state.draft = { ...res.draft, ocr_text: res.ocr_text, warning: res.warning };
+        const pick = (draft) => { state.draft = { ...draft, ocr_text: res.ocr_text, warning: res.warning }; };
+        if (res.drafts.length > 1) {
+          urls.forEach((u) => URL.revokeObjectURL(u));
+          choose(res.drafts, (draft) => { pick(draft); navigate('/new', { replace: true }); });
+          return;
+        }
+        pick(res.drafts[0]);
       } else {
         const scans = [];
         for (const b of blobs) {

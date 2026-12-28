@@ -6,8 +6,8 @@ A personal recipe website. Save recipes from any website without the ads and lif
 
 **Add recipes in many ways**
 - **Paste a link.** Pulls just the ingredients, steps, times, servings and photo from a recipe website.
-- **Take a photo, or choose photos from your library.** Reads printed and typed recipes, including ones in columns and photos taken at an angle or sideways (multi-page is fine). The photo is saved with the recipe so you can always look at the original.
-- **Fill in just one part from a photo.** When adding or editing a recipe, "Read from a photo" next to Ingredients and Instructions fills in only that box.
+- **Take a photo, or choose photos from your library.** Reads printed and typed recipes, including ones in columns and photos taken at an angle or sideways (multi-page is fine). Works with common cookbook layouts: ingredients beside or above the steps, stories before the recipe, big step numbers, and several recipes on one page (it asks which one you want). Photos can be cropped first. The photo is saved with the recipe so you can always look at the original.
+- **Fill in just one part from a photo.** When adding or editing a recipe, "Read from a photo" next to Ingredients and Instructions fills in only that box; you can crop to just that part.
 - **Save a photo only.** For handwritten cards: keep the picture and type in the name.
 - **Paste text.** From an email, text, Facebook post, or a whole copied web page (it skips the story, comments and nutrition facts).
 - **Import many files at once.** A whole folder of Google Docs (in Google Drive, right-click the folder → Download, then choose the .zip), Word documents (.docx) or text files. Shows a checklist to review first, skips recipes you already have, and keeps the full text in the notes when a document can't be split into ingredients and steps.
@@ -88,7 +88,7 @@ npm run e2e     # real-browser user scenarios on desktop, phone and tablet sizes
 - `public/`: the whole website (plain JavaScript, no build step). Installable on phones as an app.
   - `js/backend.js`: all data access (Supabase auth, database, storage, functions).
   - `js/lib/text-parse.js`: turns pasted or scanned text into a recipe.
-  - `js/ocr-worker.js`: reads photos in the background. `js/lib/straighten.js` levels tilted pages; `js/lib/ocr-layout.js` puts the text in reading order (columns).
+  - `js/ocr-worker.js`: reads photos in the background. `js/lib/straighten.js` levels tilted pages; `js/lib/ocr-layout.js` puts the text in reading order (columns); `js/lib/photo-recipe.js` works out which text is the title, ingredients and steps, and separates several recipes on a page; `js/lib/fractions.js` double-checks small fractions such as ⅓; `js/crop.js` is the crop box.
 - `supabase/migrations/`: tables, security rules, the new-user setup (default categories), the photo bucket, and recipe share links (`get_shared_recipe` only returns the one recipe a link points to).
 - `supabase/functions/import-recipe`: reads recipes from web pages (schema.org data, microdata, recipe-card plugins, headings). It blocks private network addresses and limits size and time.
 - `supabase/functions/delete-account`: deletes a user with all their photos.

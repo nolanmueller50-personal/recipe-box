@@ -2,6 +2,7 @@ import { api, esc, toast, confirmDialog, promptDialog, uploadImage, shrinkImage,
 import { icon } from '../icons.js';
 import { state, loadCategories, invalidateCategories } from '../state.js';
 import { navigate } from '../app.js';
+import { cropPhoto } from '../crop.js';
 
 const singular = (s) => s.toLowerCase().replace(/(ies)$/, 'y').replace(/(es|s)$/, '').trim();
 
@@ -177,10 +178,15 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
   // Fill in one box from a photo of just that part of the recipe.
   form.querySelectorAll('[data-read]').forEach((input) => {
     input.onchange = async () => {
-      const files = [...input.files];
+      let files = [...input.files];
       input.value = '';
       if (!files.length) return;
       const section = input.dataset.read;
+      if (files.length === 1) {
+        const part = await cropPhoto(files[0], { title: `Where are the ${section}?`, hint: `Drag the corners around just the ${section}.`, confirm: 'Read this part' });
+        if (!part || !isCurrent()) return;
+        files = [part];
+      }
       const area = $(`#${section}`);
       const buttons = form.querySelectorAll('.photo-read, #save');
       const label = input.closest('label');
@@ -196,7 +202,10 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
       try {
         const body = new FormData();
         body.append('section', section);
-        for (const f of files) body.append('images', await shrinkImage(f, 2200, 0.88), 'photo.jpg');
+        for (const f of files) {
+          body.append('images', await shrinkImage(f, 3200, 0.92), 'photo.jpg');
+          body.append('scans', await shrinkImage(f, 2200, 0.88), 'photo.jpg');
+        }
         const res = await api('/api/import/section', { method: 'POST', form: body, onProgress: (m) => { status.textContent = m; } });
         if (!isCurrent()) return;
         const how = area.value.trim() ? await replaceOrAdd(section) : 'replace';

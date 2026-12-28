@@ -546,20 +546,46 @@ if (want(2)) {
     await page.click('text=Type it in');
     await page.fill('#title', 'Two photo cookies');
     await page.locator('[data-read=ingredients]').setInputFiles('test/fixtures/recipe-photo.jpg');
+    // Crop off the right edge and the bottom, keeping the ingredients.
+    const corner = await page.locator('.crop-corner.br').boundingBox();
+    const area = await page.locator('.crop-area').boundingBox();
+    await page.mouse.move(corner.x + 22, corner.y + 22);
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width * 0.7, area.y + area.height * 0.43, { steps: 5 });
+    await page.mouse.up();
+    await shot(page, '24a-phone-crop', false);
+    await page.click('.modal [data-crop]');
     await toast(page, 'Read 8 ingredients', 60000);
     assert.equal((await page.inputValue('#ingredients')).split('\n')[0], '1 cup butter, softened');
     assert.equal(await page.inputValue('#instructions'), '');
     await page.locator('[data-read=instructions]').setInputFiles('test/fixtures/recipe-card.png');
+    await page.click('.modal [data-whole]');
     await toast(page, 'Read 4 steps', 60000);
     assert.match(await page.inputValue('#instructions'), /^Preheat the oven to 350 degrees F\.\n/);
     // Text that's already there is never replaced without asking.
     await page.locator('[data-read=instructions]').setInputFiles('test/fixtures/recipe-card.png');
+    await page.click('.modal [data-whole]');
     await page.getByRole('heading', { name: 'Replace the instructions?' }).waitFor({ timeout: 60000 });
     await page.click('.modal [data-a=""]');
     assert.equal((await page.inputValue('#instructions')).split('\n').length, 4);
     assert.equal(await page.locator('.scan-thumbs img').count(), 2, 'cancelled photo is not attached');
     await shot(page, '24b-phone-section-photos');
     assert.equal(await page.title(), 'New recipe · Recipe Box');
+    await page.click('#cancel');
+    await page.click('.modal [data-yes]');
+  });
+  await step('a cookbook page with two recipes asks which one', page, async () => {
+    await page.click('.tabbar >> text=Add');
+    await page.locator('input[aria-label="Choose photos"]').setInputFiles('test/fixtures/cookbook-page.jpg');
+    await page.locator('[data-crop-page]').waitFor();
+    await shot(page, '24c-phone-cookbook-photo', false);
+    await page.click('#read');
+    await page.getByRole('heading', { name: 'Which recipe do you want?' }).waitFor({ timeout: 90000 });
+    await shot(page, '24d-phone-which-recipe', false);
+    await page.click('.recipe-choices >> text=CHICKEN RICE BAKE');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor();
+    assert.equal(await page.inputValue('#title'), 'CHICKEN RICE BAKE');
+    assert.equal(await page.inputValue('#ingredients'), '1 can cream of chicken soup\n2 c. cooked rice\n1 c. grated Cheddar cheese');
     await page.click('#cancel');
     await page.click('.modal [data-yes]');
   });
