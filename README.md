@@ -25,7 +25,7 @@ A personal recipe website. Save recipes from any website without the ads and lif
 - Scale ingredients (½× to 3×), check off ingredients and steps as you go.
 - Cooking mode: one big step at a time, keeps the screen awake, swipe or tap to move. Times in a step ("bake 25 to 30 minutes") become timer buttons; several timers can run at once and stay on screen on every page. The site has to stay open for a timer to ring.
 - Shopping list built from recipes. The same ingredient from different recipes is added up ("5 cups flour", with the recipes it came from underneath), or switch to a list per recipe. Easy to share by text.
-- **Meal plan:** put recipes, or a few words such as "Leftovers", on the days of a week, then "Shop for this week" adds up everything you need. Until the `meal_plan` table is in the database (see `supabase/migrations/20261228000000_meal_plan.sql`), the plan is kept on each device; after that it moves to the account by itself.
+- **Meal plan:** put recipes, or a few words such as "Leftovers", on the days of a week, then "Shop for this week" adds up everything you need. The plan follows your account on every device.
 - **Change many recipes at once:** Select on the Recipes page, tap recipes (or Select all), then move them to a category, also add them to one, or take them out. With Undo.
 - Search by name, ingredient or notes; sort by newest, A–Z, rating or recently cooked.
 - **Cards, list or names only:** switch the recipes page between big picture cards, a compact list with small photos, or just the names (one thin line each). A to Z sorting adds A, B, C… headings. The view and sort order are remembered on each device.

@@ -1288,25 +1288,9 @@ if (want(9)) {
 if (want(10)) {
   console.log('\nScenario 10: Planning a week, shopping for it, and cooking with timers');
   const page = await newPage('planner', { ...devices['iPhone 13'] });
-  // Until the meal_plan table is in the database the plan is kept on the device. Both ways are
-  // tested here with a stand-in for that one table.
-  let table = null;
-  let nextId = 1;
-  await page.route('**/rest/v1/meal_plan*', async (route) => {
-    const req = route.request();
-    if (req.method() === 'OPTIONS') return route.continue();
-    const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': '*' };
-    const send = (status, body) => route.fulfill({ status, headers: cors, contentType: 'application/json', body: JSON.stringify(body) });
-    if (!table) return send(404, { code: 'PGRST205', message: 'no table' });
-    const q = new URL(req.url()).searchParams;
-    const id = Number(q.get('id')?.replace('eq.', ''));
-    if (req.method() === 'POST') { for (const r of [req.postDataJSON()].flat()) table.push({ ...r, id: nextId++ }); return send(201, []); }
-    if (req.method() === 'PATCH') { table.filter((r) => r.id === id).forEach((r) => Object.assign(r, req.postDataJSON())); return send(200, table.filter((r) => r.id === id)); }
-    if (req.method() === 'DELETE') { table = table.filter((r) => r.id !== id); return send(200, []); }
-    const days = q.getAll('planned_on');
-    const [from, to] = ['gte.', 'lte.'].map((k) => days.find((d) => d.startsWith(k))?.slice(4));
-    return send(200, table.filter((r) => (!from || r.planned_on >= from) && (!to || r.planned_on <= to)));
-  });
+  // At first, act as if the meal_plan table isn't in the database: the plan is kept on the device.
+  await page.route('**/rest/v1/meal_plan*', (route) => (route.request().method() === 'OPTIONS' ? route.continue()
+    : route.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': '*' }, contentType: 'application/json', body: JSON.stringify({ code: 'PGRST205', message: 'no table' }) })));
   await step('plan meals: from a recipe, by search, and in words', page, async () => {
     await signUp(page, 'Polly', 'planner', 'plannerpass1');
     await typeIn(page, { title: 'Pancakes', servings: '4', ingredients: '2 cups flour\n2 eggs\n1 cup milk', instructions: 'Mix.\nFry for 2 to 3 minutes per side.\nRest 1 hour.' });
@@ -1330,14 +1314,44 @@ if (want(10)) {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
   });
   await step('the plan moves to the account once the table is there', page, async () => {
-    table = [];
-    await page.reload();
-    await page.locator('.meal', { hasText: 'Leftovers' }).waitFor();
-    assert.equal(table.length, 3);
-    assert.equal(await page.getByText('saved on this device only').count(), 0);
-    await page.reload();
-    await page.locator('.meal', { hasText: 'Leftovers' }).waitFor();
-    assert.equal(table.length, 3, 'moved only once');
+    await page.unroute('**/rest/v1/meal_plan*');
+    for (let i = 0; i < 2; i++) { // moved only once
+      await page.reload();
+      await page.locator('.meal', { hasText: 'Leftovers' }).waitFor();
+      assert.equal(await page.locator('.meal').count(), 3);
+      assert.equal(await page.getByText('saved on this device only').count(), 0);
+    }
+  });
+  await step('the plan shows on another device, and nobody else can see or change it', page, async () => {
+    const other = await newPage('planner-2');
+    await other.goto(BASE + '/#/login');
+    await other.fill('#email', email('planner'));
+    await other.fill('#password', 'plannerpass1');
+    await other.click('button[type=submit]');
+    await other.locator('.recipe-card').first().waitFor();
+    await other.goto(BASE + '/#/plan');
+    await other.waitForFunction(() => document.querySelectorAll('.meal').length === 3);
+    const mine = await other.evaluate(async () => { const { sb } = await import('./js/backend.js'); return (await sb.from('meal_plan').select('*')).data; });
+    assert.equal(mine.length, 3);
+    await other.context().close();
+    const nosy = await newPage('nosy');
+    await signUp(nosy, 'Nosy', 'nosy', 'nosypass12');
+    const got = await nosy.evaluate(async (rows) => {
+      const { sb } = await import('./js/backend.js');
+      const recipe = rows.find((r) => r.recipe_id);
+      const t = () => sb.from('meal_plan');
+      return {
+        seen: (await t().select('*')).data.length,
+        changed: (await t().update({ note: 'x' }).in('id', rows.map((r) => r.id)).select()).data.length,
+        removed: (await t().delete().in('id', rows.map((r) => r.id)).select()).data.length,
+        asThem: Boolean((await t().insert({ planned_on: '2026-01-01', note: 'x', user_id: recipe.user_id })).error),
+        theirRecipe: Boolean((await t().insert({ planned_on: '2026-01-01', recipe_id: recipe.recipe_id })).error),
+        own: (await t().insert({ planned_on: '2026-01-01', note: 'mine' })).error,
+      };
+    }, mine);
+    assert.deepEqual(got, { seen: 0, changed: 0, removed: 0, asThem: true, theirRecipe: true, own: null });
+    await deleteAccount(nosy, 'nosypass12');
+    await nosy.context().close();
   });
   await step('move a meal to next week and remove one', page, async () => {
     await page.click('[aria-label="Change Leftovers"]');
@@ -1514,7 +1528,7 @@ const SUPA = 'https://nlaqojnjghyorpvebndb.supabase.co';
 const PUB = 'sb_publishable_YZeko-X8eAsIEa8NVifgFQ_ggt9rAbr';
 const TEST_ACCOUNTS = [['dad', 'smokehouse1'], ['dad', 'grillmaster'], ['bob', 'bobspassword'], ['tab', 'tabletpass'],
   ['grandpa', 'sharepass1'], ['kid', 'kidpass123'], ['famdad', 'famdadpass1'], ['famme', 'fammepass1'], ['famstranger', 'strangerpass1'], ['importer', 'importpass1'],
-  ['grandma', 'cardspass1'], ['tweaker', 'tweakpass1'], ['online', 'onlinepass1'], ['planner', 'plannerpass1'], ['sorter', 'sorterpass1']];
+  ['grandma', 'cardspass1'], ['tweaker', 'tweakpass1'], ['online', 'onlinepass1'], ['planner', 'plannerpass1'], ['nosy', 'nosypass12'], ['sorter', 'sorterpass1']];
 let leftovers = 0;
 for (const [who, password] of TEST_ACCOUNTS) {
   const signIn = () => fetch(`${SUPA}/auth/v1/token?grant_type=password`, {
