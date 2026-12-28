@@ -6,7 +6,8 @@ A personal recipe website. Save recipes from any website without the ads and lif
 
 **Add recipes in many ways**
 - **Paste a link.** Pulls just the ingredients, steps, times, servings and photo from a recipe website.
-- **Take a photo, or choose photos from your library.** Reads printed recipes (multi-page is fine; works best on clear, printed text). The photo is saved with the recipe so you can always look at the original.
+- **Take a photo, or choose photos from your library.** Reads printed and typed recipes, including ones in columns and photos taken at an angle or sideways (multi-page is fine). The photo is saved with the recipe so you can always look at the original.
+- **Fill in just one part from a photo.** When adding or editing a recipe, "Read from a photo" next to Ingredients and Instructions fills in only that box.
 - **Save a photo only.** For handwritten cards: keep the picture and type in the name.
 - **Paste text.** From an email, text, Facebook post, or a whole copied web page (it skips the story, comments and nutrition facts).
 - **Import many files at once.** A whole folder of Google Docs (in Google Drive, right-click the folder → Download, then choose the .zip), Word documents (.docx) or text files. Shows a checklist to review first, skips recipes you already have, and keeps the full text in the notes when a document can't be split into ingredients and steps.
@@ -16,7 +17,7 @@ A personal recipe website. Save recipes from any website without the ads and lif
 
 **Use and personalize recipes**
 - Star ratings, favorites, and categories (a recipe can be in several).
-- Edit anything. The original version is kept, so you can view it or restore it any time.
+- Edit anything. The original version is kept, so you can view it or restore it any time. After fixing a bad scan, "Keep my version as the original" makes the corrected recipe the original. The small "Edited from the original" note can be hidden.
 - "Make a copy" to try a variation.
 - My notes (saves automatically) and a cooking journal: each time you make it, record the date, a rating and how it turned out.
 - Scale ingredients (½× to 3×), check off ingredients and steps as you go.
@@ -39,7 +40,7 @@ A personal recipe website. Save recipes from any website without the ads and lif
   - Photos are kept in a private storage bucket.
   - Email password reset is built in.
 - **Link importing:** a Supabase Edge Function (`supabase/functions/import-recipe`) fetches the recipe page and keeps only the recipe.
-- **Reading photos:** text recognition (Tesseract) runs in the browser, so it costs nothing.
+- **Reading photos:** text recognition (PaddleOCR PP-OCRv6, via `ppu-paddle-ocr`) runs in the browser, so it costs nothing and photos aren't sent to a reading service. The reader (about 40 MB) downloads from Hugging Face and jsDelivr the first time a device scans, then is kept on that device. Browsers that can't run it use the older Tesseract reader.
 
 ### Free-plan limits to know about
 - A free Supabase project **pauses after about a week with no visits**. If the site stops working, sign in at supabase.com and click "Restore project" (nothing is lost).
@@ -80,13 +81,14 @@ npm test        # recipe parsers (web pages, pasted text, scanned text)
 npm run e2e     # real-browser user scenarios on desktop, phone and tablet sizes
 ```
 
-`npm run e2e` runs against the real Supabase project. It creates test accounts and deletes them at the end. It needs the test browser once: `npx playwright install chromium`. Screenshots are saved to `e2e/screenshots/`.
+`npm run e2e` runs against the real Supabase project. It creates test accounts and deletes them at the end. To run only some scenarios: `node e2e/run.js 4 5` (separate runs can go at the same time). It needs the test browser once: `npx playwright install chromium`. Screenshots are saved to `e2e/screenshots/`.
 
 ## How it's built
 
 - `public/`: the whole website (plain JavaScript, no build step). Installable on phones as an app.
   - `js/backend.js`: all data access (Supabase auth, database, storage, functions).
   - `js/lib/text-parse.js`: turns pasted or scanned text into a recipe.
+  - `js/ocr-worker.js`: reads photos in the background. `js/lib/straighten.js` levels tilted pages; `js/lib/ocr-layout.js` puts the text in reading order (columns).
 - `supabase/migrations/`: tables, security rules, the new-user setup (default categories), the photo bucket, and recipe share links (`get_shared_recipe` only returns the one recipe a link points to).
 - `supabase/functions/import-recipe`: reads recipes from web pages (schema.org data, microdata, recipe-card plugins, headings). It blocks private network addresses and limits size and time.
 - `supabase/functions/delete-account`: deletes a user with all their photos.

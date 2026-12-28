@@ -127,6 +127,22 @@ export function cleanOcrText(text) {
     .join('\n');
 }
 
+/**
+ * Text read from a photo of just one part of a recipe ("ingredients" or
+ * "instructions"), as a list. If the photo shows more than that part, only the
+ * part asked for is used.
+ */
+export function parseSection(text, section) {
+  const lines = String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const isIng = section === 'ingredients';
+  if (lines.some((l) => ING_HEAD.test(l) || INS_HEAD.test(l))) {
+    const found = parseRecipeText(text, { ocr: true })[section];
+    if (found.length) return found;
+  }
+  const body = lines.filter((l) => !ING_HEAD.test(l) && !INS_HEAD.test(l));
+  return parseRecipeText(`Photo\n${isIng ? 'Ingredients' : 'Instructions'}\n${body.join('\n')}`, { ocr: true })[section];
+}
+
 /** Parse plain recipe text into a draft recipe. Pass { ocr: true } for text read from a photo. */
 export function parseRecipeText(input, { ocr = false } = {}) {
   const draft = {
@@ -189,6 +205,12 @@ export function parseRecipeText(input, { ocr = false } = {}) {
       else if (!ing.length) head.push(line);
       else ins.push(line);
     }
+  }
+
+  // "Directions" was labelled but the ingredients above it weren't: pick them out.
+  if (sawHeadings && !ing.length) {
+    const from = head.findIndex((l, i) => i > 0 && looksLikeIngredient(l));
+    if (from > 0 && head.slice(from).filter(looksLikeIngredient).length >= 2) ing.push(...head.splice(from));
   }
 
   // Title: first short line of the header that isn't site chrome.

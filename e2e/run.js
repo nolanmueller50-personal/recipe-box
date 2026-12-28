@@ -1,5 +1,6 @@
 // End-to-end user scenarios in a real browser (Chromium via Playwright).
 // Usage: node e2e/run.js            (screenshots go to e2e/screenshots/)
+//        node e2e/run.js 1 5        only these scenarios; separate runs can go at the same time
 import { chromium, devices } from 'playwright';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -10,16 +11,19 @@ import { startServer } from '../scripts/serve.js';
 import ExcelJS from 'exceljs';
 
 const SHOTS = path.resolve('e2e/screenshots');
-fs.rmSync(SHOTS, { recursive: true, force: true });
+const only = process.argv.slice(2);
+if (only.includes('2') && !only.includes('1')) only.unshift('1'); // 2 restores the backup made in 1
+const want = (n) => !only.length || only.includes(String(n));
+if (!only.length) fs.rmSync(SHOTS, { recursive: true, force: true });
 fs.mkdirSync(SHOTS, { recursive: true });
 
 // ---------- servers ----------
 // The website is served locally and talks to the real Supabase project.
 // Test accounts use unique addresses and are deleted at the end.
-const RUN = Date.now().toString(36);
+const RUN = Date.now().toString(36) + only.join('');
 const email = (who) => `rb-e2e-${RUN}-${who}@example.com`;
-const site = await startServer(5173);
-const BASE = 'http://localhost:5173';
+const site = await startServer(0); // any free port
+const BASE = `http://localhost:${site.address().port}`;
 const LIVE_RECIPE = 'https://www.bbcgoodfood.com/recipes/easy-pancakes';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recipebox-e2e-'));
 
@@ -57,6 +61,7 @@ async function newPage(name, opts = {}) {
   const page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`[${name}] page error: ${e.message}`));
   page.on('console', (m) => {
+    if (m.text().includes('Using the basic photo reader')) problems.push(`[${name}] fell back to the old photo reader: ${m.text()}`);
     if (m.type() === 'error' && !/favicon|Failed to load resource: the server responded with a status of (400|401|403|404|406|422|502)/.test(m.text())) {
       problems.push(`[${name}] console: ${m.text()}`);
     }
@@ -91,11 +96,11 @@ async function deleteAccount(page, password) {
   await page.waitForURL(/\/signup/, { timeout: 30000 });
 }
 
-const toast = (page, text) => page.locator('.toast', { hasText: text }).first().waitFor({ timeout: 8000 });
+const toast = (page, text, timeout = 8000) => page.locator('.toast', { hasText: text }).first().waitFor({ timeout });
 
 // =====================================================================
-console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from a link');
-{
+if (want(1)) {
+  console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from a link');
   const page = await newPage('desktop');
   await step('logged-out visitor is sent to the login page', page, async () => {
     await page.goto(BASE + '/');
@@ -227,16 +232,41 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
     await page.fill('#ingredients', '2 lb ground beef\n1 large onion, diced\n2 (15 oz) cans kidney beans\n2 tablespoons chili powder\n1 tsp cumin');
     await page.click('#save');
     await toast(page, 'Changes saved');
-    await page.getByText("You've tweaked this recipe").waitFor();
-    await page.click('.tweak-banner >> text=View original');
+    await page.locator('.tweak-note', { hasText: 'Edited from the original' }).waitFor();
+    await shot(page, '07-edited-note', false);
+    await page.click('.tweak-note >> text=View');
     await page.locator('.modal li', { hasText: '1 1/2 tablespoons chili powder' }).waitFor();
     await shot(page, '07-original-version', false);
     await page.click('.modal [data-restore]');
     await page.click('.modal-backdrop:last-child [data-yes]');
     await toast(page, 'Original restored');
-    assert.equal(await page.getByText("You've tweaked this recipe").count(), 0);
+    assert.equal(await page.locator('.tweak-note').count(), 0);
     await page.locator('#notes').waitFor();
     assert.equal(await page.inputValue('#notes'), 'Add a square of dark chocolate at the end.');
+  });
+  await step('hide the edited note, and make my version the original', page, async () => {
+    const original = await page.locator('.ing-list li').first().innerText();
+    await page.click('text=Edit');
+    await page.waitForURL(/\/edit$/);
+    const before = await page.inputValue('#ingredients');
+    await page.fill('#ingredients', `${before}\n1 bay leaf`);
+    await page.click('#save');
+    await page.click('.tweak-note .hide');
+    assert.equal(await page.locator('.tweak-note').count(), 0);
+    await page.reload();
+    await page.locator('.ing-list', { hasText: 'bay leaf' }).waitFor();
+    assert.equal(await page.locator('.tweak-note').count(), 0, 'stays hidden');
+    await page.click('#more');
+    await page.click('#more-pop [data-act=original]');
+    await page.click('.modal [data-set-original]');
+    await page.click('.modal-backdrop:last-child [data-yes]');
+    await toast(page, 'now the original');
+    await page.click('#more');
+    await page.click('#more-pop [data-act=original]');
+    await page.locator('.modal li', { hasText: 'bay leaf' }).waitFor();
+    assert.equal(await page.locator('.modal [data-restore]').count(), 0);
+    await page.click('.modal [data-close]');
+    assert.equal(await page.locator('.ing-list li').first().innerText(), original);
   });
   await step('unsaved changes are protected', page, async () => {
     await page.click('text=Edit');
@@ -473,8 +503,8 @@ console.log('\nScenario 1: Dad signs up on his computer and saves a recipe from 
 }
 
 // =====================================================================
-console.log('\nScenario 2: on a phone, scanning a recipe card');
-{
+if (want(2)) {
+  console.log('\nScenario 2: on a phone, scanning a recipe card');
   const iphone = devices['iPhone 13'];
   const page = await newPage('phone', { viewport: iphone.viewport, userAgent: iphone.userAgent, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   await step('sign up on a phone', page, async () => {
@@ -510,6 +540,28 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
     await page.getByRole('heading', { name: 'Chewy Oatmeal Cookies' }).waitFor();
     await page.getByRole('heading', { name: 'Original photo' }).waitFor();
     await shot(page, '25-phone-recipe');
+  });
+  await step('fill in just the ingredients, then just the steps, from photos', page, async () => {
+    await page.click('.tabbar >> text=Add');
+    await page.click('text=Type it in');
+    await page.fill('#title', 'Two photo cookies');
+    await page.locator('[data-read=ingredients]').setInputFiles('test/fixtures/recipe-photo.jpg');
+    await toast(page, 'Read 8 ingredients', 60000);
+    assert.equal((await page.inputValue('#ingredients')).split('\n')[0], '1 cup butter, softened');
+    assert.equal(await page.inputValue('#instructions'), '');
+    await page.locator('[data-read=instructions]').setInputFiles('test/fixtures/recipe-card.png');
+    await toast(page, 'Read 4 steps', 60000);
+    assert.match(await page.inputValue('#instructions'), /^Preheat the oven to 350 degrees F\.\n/);
+    // Text that's already there is never replaced without asking.
+    await page.locator('[data-read=instructions]').setInputFiles('test/fixtures/recipe-card.png');
+    await page.getByRole('heading', { name: 'Replace the instructions?' }).waitFor({ timeout: 60000 });
+    await page.click('.modal [data-a=""]');
+    assert.equal((await page.inputValue('#instructions')).split('\n').length, 4);
+    assert.equal(await page.locator('.scan-thumbs img').count(), 2, 'cancelled photo is not attached');
+    await shot(page, '24b-phone-section-photos');
+    assert.equal(await page.title(), 'New recipe · Recipe Box');
+    await page.click('#cancel');
+    await page.click('.modal [data-yes]');
   });
   await step('save a handwritten card as a photo only', page, async () => {
     await page.click('.tabbar >> text=Add');
@@ -614,8 +666,8 @@ console.log('\nScenario 2: on a phone, scanning a recipe card');
 }
 
 // =====================================================================
-console.log('\nScenario 4: sharing a recipe with family');
-{
+if (want(4)) {
+  console.log('\nScenario 4: sharing a recipe with family');
   const dad = await newPage('sharer');
   const kid = await newPage('receiver', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   let link = '';
@@ -717,8 +769,8 @@ console.log('\nScenario 4: sharing a recipe with family');
 }
 
 // =====================================================================
-console.log('\nScenario 5: family & friends see each other\'s recipes');
-{
+if (want(5)) {
+  console.log('\nScenario 5: family & friends see each other\'s recipes');
   const dad = await newPage('fam-dad');
   const me = await newPage('fam-me', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const stranger = await newPage('fam-stranger');
@@ -873,8 +925,8 @@ console.log('\nScenario 5: family & friends see each other\'s recipes');
 }
 
 // =====================================================================
-console.log('\nScenario 6: importing a downloaded Google Drive folder');
-{
+if (want(6)) {
+  console.log('\nScenario 6: importing a downloaded Google Drive folder');
   const page = await newPage('importer');
   await step('import a zip of Google Docs plus a Word file', page, async () => {
     await page.goto(BASE + '/#/signup');
@@ -941,8 +993,8 @@ console.log('\nScenario 6: importing a downloaded Google Drive folder');
 }
 
 // =====================================================================
-console.log('\nScenario 3: tablet and edge cases');
-{
+if (want(3)) {
+  console.log('\nScenario 3: tablet and edge cases');
   const page = await newPage('tablet', { viewport: { width: 820, height: 1180 } });
   await step('tablet layout signup + blocked site message', page, async () => {
     await page.goto(BASE + '/#/signup');

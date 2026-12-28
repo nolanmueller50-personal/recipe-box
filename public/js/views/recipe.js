@@ -15,6 +15,16 @@ function sameContent(r) {
     .every((k) => norm(o[k] || (Array.isArray(o[k]) ? [] : null)) === norm(r[k] || (Array.isArray(r[k]) ? [] : null)));
 }
 
+// The "Edited" note can be hidden for a recipe (remembered on this device).
+const HIDE_KEY = 'rb-hide-edited';
+function hiddenIds() {
+  try { return JSON.parse(localStorage.getItem(HIDE_KEY)) || []; } catch { return []; }
+}
+const hidden = (id) => hiddenIds().includes(id);
+function hide(id) {
+  try { localStorage.setItem(HIDE_KEY, JSON.stringify([...new Set([...hiddenIds(), id])])); } catch { /* private browsing */ }
+}
+
 function listHtml(items, kind, factor, checked) {
   let n = 0;
   return items.map((line, i) => {
@@ -102,12 +112,11 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
               </div>
             </div>
           </div>
+          ${tweaked && !hidden(id) ? `<p class="tweak-note no-print">Edited from the original · <button type="button" data-act="original">View</button><button type="button" class="hide" data-act="hideTweak" aria-label="Hide this note" title="Hide">${icon('x')}</button></p>` : ''}
           ${r.source_url ? `<p class="source-line">From <a href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">${esc(r.source_name || new URL(r.source_url).hostname.replace(/^www\./, ''))}</a></p>` : ''}
         </div>
       </div>
 
-      ${tweaked ? `<div class="notice info no-print tweak-banner">${icon('pencil')}<div style="flex:1">You've tweaked this recipe from the original.</div>
-        <button class="btn small" data-act="original">View original</button></div>` : ''}
 
       <div class="recipe-body">
         <section class="card">
@@ -272,6 +281,11 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
         navigate(`/recipe/${recipe.id}/edit`);
       } catch (e) { toast(e.message, { error: true }); }
     },
+    hideTweak: () => {
+      hide(id);
+      app.querySelector('.tweak-note')?.remove();
+      toast('Hidden. The original is still in the ⋯ menu.');
+    },
     original: () => {
       const o = r.original;
       const m = modal(`
@@ -282,10 +296,20 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
         <h3>Ingredients</h3><ul>${(o.ingredients || []).map((i) => `<li>${esc(i)}</li>`).join('')}</ul>
         <h3>Instructions</h3><ol>${(o.instructions || []).map((i) => `<li>${esc(i)}</li>`).join('')}</ol>
         <div class="actions">
-          ${sameContent(r) ? '' : '<button class="btn danger" data-restore>Restore original</button>'}
+          ${sameContent(r) ? '' : `<button class="btn danger" data-restore>Restore original</button>
+          <button class="btn" data-set-original>Keep my version as the original</button>`}
           <button class="btn primary" data-close>Close</button>
         </div>`, { wide: true });
       m.el.querySelector('[data-close]').onclick = m.close;
+      m.el.querySelector('[data-set-original]')?.addEventListener('click', async () => {
+        if (!(await confirmDialog({ title: 'Make your version the original?', message: 'Good for fixing a bad scan. The old original shown here will be replaced for good.', confirm: 'Make it the original' }))) return;
+        try {
+          r = (await api(`/api/recipes/${id}/set-original`, { method: 'POST' })).recipe;
+          m.close();
+          draw();
+          toast('Your version is now the original');
+        } catch (e) { toast(e.message, { error: true }); }
+      });
       m.el.querySelector('[data-restore]')?.addEventListener('click', async () => {
         if (!(await confirmDialog({ title: 'Restore the original?', message: 'Your changes to the title, ingredients, instructions, servings and times will be replaced with the original. Your notes, rating and journal stay.', confirm: 'Restore original', danger: true }))) return;
         try {

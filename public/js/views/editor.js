@@ -1,4 +1,4 @@
-import { api, esc, toast, confirmDialog, promptDialog, uploadImage, lightbox } from '../ui.js';
+import { api, esc, toast, confirmDialog, promptDialog, uploadImage, shrinkImage, lightbox, modal } from '../ui.js';
 import { icon } from '../icons.js';
 import { state, loadCategories, invalidateCategories } from '../state.js';
 import { navigate } from '../app.js';
@@ -16,6 +16,18 @@ function matchCategories(suggested, categories) {
     }
   }
   return [...ids];
+}
+
+/** Ask what to do with text that is already in the box. Resolves to 'replace', 'add' or null. */
+function replaceOrAdd(section) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const m = modal(`<h2>Replace the ${section}?</h2>
+      <p>There are already ${section} here. Replace them with what we read from the photo, or add to the end?</p>
+      <div class="actions"><button class="btn" data-a="">Cancel</button><button class="btn" data-a="add">Add to the end</button><button class="btn primary" data-a="replace">Replace</button></div>`,
+    { onClose: () => resolve(answer) });
+    m.el.querySelectorAll('[data-a]').forEach((b) => { b.onclick = () => { answer = b.dataset.a || null; m.close(); }; });
+  });
 }
 
 export async function renderEditor({ app, params, isCurrent, fresh }) {
@@ -47,8 +59,7 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
       <h1>${editingId ? 'Edit recipe' : fresh ? 'New recipe' : 'Check your recipe'}</h1>
       ${!editingId && !fresh ? '<p class="muted">Here is what we found. Fix anything that looks off, then save it to your recipe box.</p>' : ''}
       ${extra.warning ? `<div class="notice">${icon('alert')}<div>${esc(extra.warning)}</div></div>` : ''}
-      ${scans.length ? `<div class="field"><span class="label">Scanned photo${scans.length > 1 ? 's' : ''}</span><div class="scan-thumbs">${scans.map((s, i) => `<button type="button" data-scan="${esc(s)}" aria-label="View page ${i + 1}"><img src="${esc(s)}" alt=""></button>`).join('')}</div>
-        <p class="hint">Saved with the recipe so you can always look at the original.</p></div>` : ''}
+      <div class="field" id="scans" hidden></div>
       ${extra.ocr_text ? `<details class="raw-text"><summary>Show the text we read from the photo</summary><pre>${esc(extra.ocr_text)}</pre></details>` : ''}
       <div class="error-box" hidden></div>
 
@@ -63,7 +74,7 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
           <div class="preview" id="img-preview"></div>
           <div class="row">
             <label class="btn small" style="position:relative">${icon('upload')} ${'Upload picture'}<input type="file" accept="image/*" id="img-file" style="position:absolute;inset:0;opacity:0;cursor:pointer"></label>
-            ${scans.length ? `<button type="button" class="btn small" id="use-scan">${icon('image')} Use scanned photo</button>` : ''}
+            <button type="button" class="btn small" id="use-scan" hidden>${icon('image')} Use scanned photo</button>
             <button type="button" class="btn small ghost" id="img-remove">${icon('trash')} Remove</button>
           </div>
         </div>
@@ -87,13 +98,13 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
       <div class="field" style="max-width:220px"><label for="total">Total time (min)</label><input id="total" type="number" min="0" inputmode="numeric" value="${recipe.total_minutes ?? ''}" placeholder="Prep + cook"></div>
 
       <div class="field">
-        <label for="ingredients">Ingredients</label>
+        <div class="label-row"><label class="label" for="ingredients">Ingredients</label><label class="btn small photo-read">${icon('camera')} Read from a photo<input type="file" accept="image/*" multiple data-read="ingredients" aria-label="Read ingredients from a photo"></label></div>
         <p class="hint">One ingredient per line. A line ending with a colon, like <em>For the frosting:</em>, becomes a heading.</p>
         <textarea id="ingredients" rows="10">${esc((recipe.ingredients || []).join('\n'))}</textarea>
       </div>
 
       <div class="field">
-        <label for="instructions">Instructions</label>
+        <div class="label-row"><label class="label" for="instructions">Instructions</label><label class="btn small photo-read">${icon('camera')} Read from a photo<input type="file" accept="image/*" multiple data-read="instructions" aria-label="Read instructions from a photo"></label></div>
         <p class="hint">One step per line.</p>
         <textarea id="instructions" rows="12">${esc((recipe.instructions || []).join('\n'))}</textarea>
       </div>
@@ -152,7 +163,58 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
   drawCats();
 
   form.addEventListener('input', () => { dirty = true; });
-  form.querySelectorAll('[data-scan]').forEach((b) => { b.onclick = () => lightbox(b.dataset.scan); });
+
+  const drawScans = () => {
+    const box = $('#scans');
+    box.hidden = !scans.length;
+    $('#use-scan').hidden = !scans.length;
+    box.innerHTML = `<span class="label">Scanned photo${scans.length > 1 ? 's' : ''}</span><div class="scan-thumbs">${scans.map((s, i) => `<button type="button" data-scan="${esc(s)}" aria-label="View page ${i + 1}"><img src="${esc(s)}" alt=""></button>`).join('')}</div>
+      <p class="hint">Saved with the recipe so you can always look at the original.</p>`;
+    box.querySelectorAll('[data-scan]').forEach((b) => { b.onclick = () => lightbox(b.dataset.scan); });
+  };
+  drawScans();
+
+  // Fill in one box from a photo of just that part of the recipe.
+  form.querySelectorAll('[data-read]').forEach((input) => {
+    input.onchange = async () => {
+      const files = [...input.files];
+      input.value = '';
+      if (!files.length) return;
+      const section = input.dataset.read;
+      const area = $(`#${section}`);
+      const buttons = form.querySelectorAll('.photo-read, #save');
+      const label = input.closest('label');
+      const text = [...label.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+      const idle = text.textContent;
+      buttons.forEach((b) => b.classList.add('loading'));
+      text.textContent = ' Reading… ';
+      const status = document.createElement('p');
+      status.className = 'hint';
+      status.setAttribute('role', 'status');
+      status.textContent = 'Preparing the photo…';
+      label.parentElement.after(status);
+      try {
+        const body = new FormData();
+        body.append('section', section);
+        for (const f of files) body.append('images', await shrinkImage(f, 2200, 0.88), 'photo.jpg');
+        const res = await api('/api/import/section', { method: 'POST', form: body, onProgress: (m) => { status.textContent = m; } });
+        if (!isCurrent()) return;
+        const how = area.value.trim() ? await replaceOrAdd(section) : 'replace';
+        if (!how || !isCurrent()) return;
+        area.value = (how === 'add' ? `${area.value.trimEnd()}\n` : '') + res.lines.join('\n');
+        scans.push(...res.scans);
+        dirty = true;
+        drawScans();
+        toast(`Read ${res.lines.length} ${section === 'ingredients' ? 'ingredient' : 'step'}${res.lines.length === 1 ? '' : 's'}. Please check them.`);
+      } catch (ex) {
+        toast(ex.message, { error: true });
+      } finally {
+        status.remove();
+        text.textContent = idle;
+        buttons.forEach((b) => b.classList.remove('loading'));
+      }
+    };
+  });
 
   $('#img-file').onchange = async (e) => {
     const file = e.target.files[0];
@@ -170,7 +232,7 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
       e.target.value = '';
     }
   };
-  $('#use-scan')?.addEventListener('click', () => { image = scans[0]; dirty = true; drawImage(); });
+  $('#use-scan').addEventListener('click', () => { image = scans[0]; dirty = true; drawImage(); });
   $('#img-remove').onclick = () => { image = null; dirty = true; drawImage(); };
 
   state.leaveGuard = async () => {

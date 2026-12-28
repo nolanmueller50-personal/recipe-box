@@ -166,7 +166,7 @@ export function renderAddPhoto({ app, isCurrent }) {
     box.innerHTML = `
       <h1>Scan a recipe</h1>
       <p class="muted">Take a clear, well-lit photo straight above the page. If the recipe continues on another page, add more photos in order.</p>
-      ${state.config.aiEnabled ? '' : `<div class="notice info">${icon('info')}<div>Printed recipes read best. Handwritten cards are hard for the scanner, but you can still save the photo and type the recipe in.</div></div>`}
+      ${state.config.aiEnabled ? '' : `<div class="notice info">${icon('info')}<div>Printed and typed recipes read best. Handwritten cards are hard for the scanner, but you can still save the photo and type the recipe in.</div></div>`}
       ${error ? `<div class="error-box">${esc(error)}</div>` : ''}
       <div class="photo-strip">
         ${files.map((f, i) => `<div class="ph"><img src="${urlFor(f)}" alt="Page ${i + 1}"><span class="num">Page ${i + 1}</span><button type="button" data-rm="${i}" aria-label="Remove page ${i + 1}">${icon('x')}</button></div>`).join('')}
@@ -194,7 +194,7 @@ export function renderAddPhoto({ app, isCurrent }) {
 
   const process = async (read) => {
     box.innerHTML = `<div class="working"><div class="spinner"></div><h2>${read ? 'Reading your recipe…' : 'Saving your photo…'}</h2>
-      <p id="stage">Preparing photo${files.length > 1 ? 's' : ''}…</p>${read ? '<p class="hint">This can take up to a minute.</p>' : ''}</div>`;
+      <p id="stage">Preparing photo${files.length > 1 ? 's' : ''}…</p>${read ? '<p class="hint">The first scan on a device takes longer while the reader downloads (about 40 MB, so Wi-Fi is best).</p>' : ''}</div>`;
     const stage = box.querySelector('#stage');
     try {
       const blobs = [];
@@ -207,7 +207,7 @@ export function renderAddPhoto({ app, isCurrent }) {
         const res = await api('/api/import/photos', {
           method: 'POST',
           form,
-          onProgress: (p) => { if (isCurrent()) stage.textContent = `Reading the text… ${Math.round(p * 100)}%`; },
+          onProgress: (message) => { if (isCurrent()) stage.textContent = message; },
         });
         if (!isCurrent()) return;
         state.draft = { ...res.draft, ocr_text: res.ocr_text, warning: res.warning };

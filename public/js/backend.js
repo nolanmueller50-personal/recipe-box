@@ -4,7 +4,8 @@
 // into Supabase database, storage, auth and function calls.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
-import { parseRecipeText } from './lib/text-parse.js';
+import { parseRecipeText, parseSection } from './lib/text-parse.js';
+import { layoutText } from './lib/ocr-layout.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -300,16 +301,82 @@ async function shoppingItems() {
 }
 
 // ---------- photo reading (runs in the browser) ----------
+let reader = null; // { worker, jobs }
+let nextJob = 1;
+function startReader() {
+  if (reader) return reader;
+  const worker = new Worker(new URL('./ocr-worker.js', import.meta.url), { type: 'module' });
+  const jobs = new Map();
+  const me = { worker, jobs };
+  const fail = (message) => {
+    if (reader === me) reader = null;
+    worker.terminate();
+    for (const j of jobs.values()) j.reject(new Error(message));
+    jobs.clear();
+  };
+  // Older browsers can't start it at all; don't wait forever to find out.
+  const timer = setTimeout(() => fail('The photo reader did not start.'), 45000);
+  worker.onerror = (e) => { clearTimeout(timer); fail(e.message || 'The photo reader stopped.'); };
+  worker.onmessage = ({ data: m }) => {
+    if (m.hello) { clearTimeout(timer); return; }
+    const job = jobs.get(m.id);
+    if (!job) return;
+    if (m.stage) { job.onStage?.(m.stage, m.progress); return; }
+    jobs.delete(m.id);
+    if (m.error) job.reject(new Error(m.error)); else job.resolve(m.result);
+  };
+  reader = me;
+  return me;
+}
+
 let ocrWorker = null;
-async function ocr(blob, onProgress) {
+/** The older, less accurate reader, for browsers that can't run the main one. */
+async function basicOcr(blob, onStage) {
   if (!ocrWorker) {
     const Tesseract = (await import('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.esm.min.js')).default;
-    ocrWorker = await Tesseract.createWorker('eng', 1, {
-      logger: (m) => { if (m.status === 'recognizing text' && onProgress) onProgress(m.progress); },
-    });
+    ocrWorker = await Tesseract.createWorker('eng', 1);
   }
+  onStage?.('read');
   const { data } = await ocrWorker.recognize(blob);
   return { text: data.text || '', confidence: data.confidence ?? 0 };
+}
+
+async function ocr(blob, onStage) {
+  try {
+    const { worker, jobs } = startReader();
+    const id = nextJob++;
+    const r = await new Promise((resolve, reject) => {
+      jobs.set(id, { resolve, reject, onStage });
+      worker.postMessage({ id, blob });
+    });
+    return { text: layoutText(r.results), confidence: r.confidence * 100 };
+  } catch (e) {
+    console.warn('Using the basic photo reader:', e);
+    return basicOcr(blob, onStage);
+  }
+}
+
+/** Read several photos. onProgress gets a short message to show. */
+async function readPhotos(files, onProgress) {
+  const texts = [];
+  let conf = 0;
+  for (const [i, f] of files.entries()) {
+    const page = files.length > 1 ? ` (photo ${i + 1} of ${files.length})` : '';
+    const r = await ocr(f, (stage, p) => onProgress?.(stage === 'download'
+      ? `Getting the photo reader ready, first time only… ${Math.round(p * 100)}%`
+      : `Reading the text${page}…`));
+    texts.push(r.text);
+    conf += r.confidence;
+  }
+  return { text: texts.join('\n\n').trim(), confidence: files.length ? conf / files.length : 0 };
+}
+
+async function photosFrom(form) {
+  const files = form ? form.getAll('images') : [];
+  if (!files.length) throw bad('Please choose at least one photo.');
+  if (files.length > 8) throw bad('Too many photos at once (8 max).');
+  for (const f of files) if (!(await sniff(f))) throw bad('One of those files is not a supported image (use JPG, PNG, WebP or GIF).');
+  return files;
 }
 
 // ---------- backup ----------
@@ -605,6 +672,13 @@ on('DELETE', /^\/api\/recipes\/(\d+)$/, async ({ m }) => {
   removePhotos(uid, [r.image, ...(r.scans || [])]);
   return { ok: true };
 });
+// The recipe as it is now becomes the original (for example after fixing a bad scan).
+on('POST', /^\/api\/recipes\/(\d+)\/set-original$/, async ({ m }) => {
+  await requireUid();
+  const r = await rawRecipe(m[1]);
+  check(await sb.from('recipes').update({ original: snapshot(r) }).eq('id', r.id));
+  return { recipe: await hydrate(r.id) };
+});
 on('POST', /^\/api\/recipes\/(\d+)\/restore-original$/, async ({ m }) => {
   await requireUid();
   const r = await rawRecipe(m[1]);
@@ -813,28 +887,29 @@ on('POST', /^\/api\/import\/text$/, async ({ body }) => {
   if (!text) throw bad('Please paste the recipe text.');
   return { draft: { ...parseRecipeText(text), source_type: 'text', method: 'text' } };
 });
-on('POST', /^\/api\/import\/photos$/, async ({ form, onProgress }) => {
+// A photo of just the ingredients or just the instructions.
+on('POST', /^\/api\/import\/section$/, async ({ form, onProgress }) => {
   const uid = await requireUid();
-  const files = form ? form.getAll('images') : [];
-  if (!files.length) throw bad('Please choose at least one photo.');
-  if (files.length > 8) throw bad('Too many photos at once (8 max).');
-  for (const f of files) if (!(await sniff(f))) throw bad('One of those files is not a supported image (use JPG, PNG, WebP or GIF).');
+  const files = await photosFrom(form);
+  const { text } = await readPhotos(files, onProgress);
+  const lines = parseSection(text, form.get('section') === 'instructions' ? 'instructions' : 'ingredients');
+  if (!lines.length) throw bad("We couldn't read any text in that photo. Try again closer up, in good light.");
   const scans = [];
   for (const f of files) scans.push(await uploadBlob(uid, f));
-  const texts = [];
-  let conf = 0;
-  for (let i = 0; i < files.length; i++) {
-    const r = await ocr(files[i], (p) => onProgress?.((i + p) / files.length));
-    texts.push(r.text);
-    conf += r.confidence;
-  }
-  const ocrText = texts.join('\n\n').trim();
+  await signPaths(scans);
+  return { lines, scans: scans.map(displayUrl) };
+});
+on('POST', /^\/api\/import\/photos$/, async ({ form, onProgress }) => {
+  const uid = await requireUid();
+  const files = await photosFrom(form);
+  const scans = [];
+  for (const f of files) scans.push(await uploadBlob(uid, f));
+  const { text: ocrText, confidence: avg } = await readPhotos(files, onProgress);
   const draft = parseRecipeText(ocrText, { ocr: true });
-  const avg = texts.length ? conf / texts.length : 0;
   let warning;
   if (!ocrText || ocrText.length < 20) {
     warning = "We couldn't read any text in that photo. Handwriting and blurry photos are hard to read. The photo is saved with the recipe, so you can type in the details below.";
-  } else if (avg < 60) {
+  } else if (avg < 85) {
     warning = 'Parts of this photo were hard to read. Please check the recipe below and fix anything that looks wrong.';
   } else {
     warning = 'Please check the recipe below. Photo reading is good but not perfect.';
