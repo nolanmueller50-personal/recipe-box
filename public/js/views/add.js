@@ -33,6 +33,10 @@ export function renderAdd({ app }) {
         <div><strong>Choose photos</strong><span>From your photo library or screenshots. Pick several for multi-page recipes.</span></div>
         <input type="file" accept="image/*" multiple data-pick aria-label="Choose photos">
       </label>
+      <a class="add-option" href="#/add/cards" data-link>
+        <span class="oicon">${icon('list')}</span>
+        <div><strong>Add a stack of cards</strong><span>Lots of handwritten or printed recipe cards at once. Each photo becomes a recipe.</span></div>
+      </a>
       <a class="add-option" href="#/add/text" data-link>
         <span class="oicon">${icon('clipboard')}</span>
         <div><strong>Paste text</strong><span>From an email, text message, Facebook post or document.</span></div>
@@ -138,7 +142,8 @@ function renderAddLinkErrors(app, message, url) {
   const form = app.querySelector('#f');
   form.querySelector('#url').value = url;
   const err = form.querySelector('.error-box');
-  err.innerHTML = `${esc(message)}<div class="row mt"><a class="btn small" href="#/add/text" data-link>${icon('clipboard')} Paste text instead</a></div>`;
+  err.innerHTML = `${esc(message)}<div class="row mt"><a class="btn small" href="#/add/text?from=${encodeURIComponent((url.match(/https?:\/\/\S+/i) || [''])[0])}" data-link>${icon('clipboard')} Paste text instead</a></div>
+    <p class="small mt">Quick way: on the recipe page choose <strong>Select all</strong>, then <strong>Copy</strong>, and paste it all. We find the recipe and leave out the rest.</p>`;
   err.hidden = false;
   form.onsubmit = (e) => { e.preventDefault(); navigate('/add/link?auto=1&url=' + encodeURIComponent(form.querySelector('#url').value), { replace: true }); };
   form.querySelector('#paste')?.addEventListener('click', async () => {
@@ -270,7 +275,7 @@ export function renderAddText({ app, query, isCurrent }) {
     <a class="back-link" href="#/add" data-link>${icon('back')} Add a recipe</a>
     <form class="card" id="f">
       <h1>Paste recipe text</h1>
-      <p class="muted">Copy the recipe from anywhere (an email, a text, a Facebook post, a Word document) and paste it here. We'll sort out the title, ingredients and steps.</p>
+      <p class="muted">Copy the recipe from anywhere (an email, a text, a Facebook post, a Word document) and paste it here. We'll sort out the title, ingredients and steps. You can paste a whole web page too: choose <strong>Select all</strong>, then <strong>Copy</strong>.</p>
       <div class="error-box" hidden></div>
       <div class="field">
         <label for="text">Recipe text</label>
@@ -280,6 +285,14 @@ export function renderAddText({ app, query, isCurrent }) {
     </form>`;
   const form = app.querySelector('#f');
   const err = form.querySelector('.error-box');
+  // A copied web page also carries its main heading, which is the recipe's name.
+  let title = '';
+  form.querySelector('#text').addEventListener('paste', (e) => {
+    const html = e.clipboardData?.getData('text/html');
+    if (!html) return;
+    const heads = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('h1')].map((h) => h.textContent.replace(/\s+/g, ' ').trim()).filter((t) => t.length > 2 && t.length <= 120);
+    title = heads.length === 1 ? heads[0] : '';
+  });
   form.onsubmit = async (e) => {
     e.preventDefault();
     const text = form.querySelector('#text').value;
@@ -288,7 +301,7 @@ export function renderAddText({ app, query, isCurrent }) {
     btn.classList.add('loading');
     err.hidden = true;
     try {
-      const { draft } = await api('/api/import/text', { method: 'POST', body: { text } });
+      const { draft } = await api('/api/import/text', { method: 'POST', body: { text, title: text.includes(title) ? title : '', source_url: query.get('from') || '' } });
       if (!isCurrent()) return;
       state.draft = draft;
       navigate('/new', { replace: true });

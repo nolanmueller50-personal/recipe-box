@@ -7,6 +7,7 @@ import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { parseRecipeText, parseSection } from './lib/text-parse.js';
 import { recipesFromPhotos, sectionFromPhotos } from './lib/photo-recipe.js';
 import { layoutText } from './lib/ocr-layout.js';
+import { tidyDraft } from './lib/tidy-draft.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -57,6 +58,20 @@ function check({ data, error }, friendly) {
   }
   return data;
 }
+
+/** Supabase returns at most 1,000 rows at a time, so big recipe boxes are read in parts. */
+async function allRows(query) {
+  const size = 1000;
+  const rows = [];
+  for (let from = 0; ; from += size) {
+    const part = check(await query().range(from, from + size - 1));
+    rows.push(...part);
+    if (part.length < size) return rows;
+  }
+}
+
+/** For searching: lower case, and "jalapeno" also finds "jalapeño". */
+const plain = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 // ---------- session ----------
 let currentUser = null; // { id, email, name }
@@ -113,8 +128,10 @@ async function signPaths(paths) {
   const now = Date.now();
   const need = [...new Set(paths.filter((p) => isStoragePath(p) && !(signed.get(p)?.until > now)))];
   if (need.length) {
-    const { data } = await sb.storage.from(BUCKET).createSignedUrls(need, SIGN_SECONDS);
-    for (const d of data || []) if (d.signedUrl) signed.set(d.path, { url: d.signedUrl, until: now + (SIGN_SECONDS - 600) * 1000 });
+    const parts = [];
+    for (let i = 0; i < need.length; i += 500) parts.push(need.slice(i, i + 500));
+    const found = await Promise.all(parts.map((p) => sb.storage.from(BUCKET).createSignedUrls(p, SIGN_SECONDS)));
+    for (const d of found.flatMap((x) => x.data || [])) if (d.signedUrl) signed.set(d.path, { url: d.signedUrl, until: now + (SIGN_SECONDS - 600) * 1000 });
   }
 }
 const displayUrl = (v) => (isStoragePath(v) ? signed.get(v)?.url || null : v || null);
@@ -246,10 +263,21 @@ async function insertRecipe(uid, d, image, categoryIds, original, createdAt) {
   return id;
 }
 
+// Kept for a moment so typing in the search box doesn't download everything again.
+// Any change made here clears it (see `backend`).
+let listCache = null; // { until, data }
+function recipeRows() {
+  if (listCache && listCache.until > Date.now()) return listCache.data;
+  const data = Promise.all([allRows(() => sb.from('recipes')
+    .select('id, title, image, scans, rating, favorite, total_minutes, prep_minutes, cook_minutes, source_name, created_at, updated_at, ingredients, description, notes, recipe_categories(category_id), cook_logs(cooked_on)').order('id')), categoriesFor()]);
+  const mine = { until: Date.now() + 20000, data };
+  listCache = mine;
+  data.catch(() => { if (listCache === mine) listCache = null; });
+  return data;
+}
+
 async function listRecipes(query) {
-  const rows = check(await sb.from('recipes')
-    .select('id, title, image, rating, favorite, total_minutes, prep_minutes, cook_minutes, source_name, created_at, updated_at, ingredients, description, notes, recipe_categories(category_id), cook_logs(cooked_on)'));
-  const cats = await categoriesFor();
+  const [rows, cats] = await recipeRows();
   const catName = new Map(cats.map((c) => [c.id, c.name]));
   let list = rows.map((r) => {
     const dates = (r.cook_logs || []).map((c) => c.cooked_on).sort();
@@ -261,11 +289,12 @@ async function listRecipes(query) {
     };
   });
   const total = list.length;
-  const q = str(query.get('q'), 200).toLowerCase();
+  const uncategorized = list.filter((r) => !r.category_ids.length).length;
+  const q = plain(str(query.get('q'), 200));
   if (q) {
     const words = q.split(/\s+/).filter(Boolean).slice(0, 8);
     list = list.filter((r) => {
-      const hay = [r.title, (r.ingredients || []).join(' '), r.description, r.notes, r.source_name || ''].join('\n').toLowerCase();
+      const hay = [r.title, (r.ingredients || []).join(' '), r.description, r.notes, r.source_name || '', ...r.category_ids.map((id) => catName.get(id) || '')].map(plain).join('\n');
       return words.every((w) => hay.includes(w));
     });
   }
@@ -283,11 +312,14 @@ async function listRecipes(query) {
     updated: (a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id,
   };
   list.sort(sorts[query.get('sort')] || sorts.newest);
-  await signPaths(list.map((r) => r.image));
+  // A recipe that is just a photo of a card shows that photo.
+  const picture = (r) => r.image || r.scans?.[0] || null;
+  await signPaths(list.map(picture));
   return {
     total,
+    uncategorized,
     recipes: list.map((r) => ({
-      id: r.id, title: r.title, image: displayUrl(r.image), rating: r.rating, favorite: r.favorite,
+      id: r.id, title: r.title, image: displayUrl(picture(r)), rating: r.rating, favorite: r.favorite,
       total_minutes: r.total_minutes, prep_minutes: r.prep_minutes, cook_minutes: r.cook_minutes,
       source_name: r.source_name, created_at: r.created_at, last_cooked: r.last_cooked, cook_count: r.cook_count,
       categories: r.category_ids.map((id) => catName.get(id)).filter(Boolean),
@@ -398,9 +430,9 @@ function blobToDataUrl(blob) {
 /** Everything needed for the Excel export, with photos as Blobs. */
 export async function exportForSpreadsheet(onProgress) {
   await requireUid();
-  const rows = check(await sb.from('recipes')
+  const rows = await allRows(() => sb.from('recipes')
     .select('*, recipe_categories(categories(name)), cook_logs(cooked_on, rating, note)')
-    .order('title'));
+    .order('title').order('id'));
   const blob = async (p) => {
     if (!isStoragePath(p)) return null;
     const { data } = await sb.storage.from(BUCKET).download(p);
@@ -423,7 +455,7 @@ export async function exportForSpreadsheet(onProgress) {
 
 export async function exportBackup() {
   await requireUid();
-  const ids = check(await sb.from('recipes').select('id').order('id')).map((r) => r.id);
+  const ids = (await allRows(() => sb.from('recipes').select('id').order('id'))).map((r) => r.id);
   const recipes = [];
   const toData = async (path) => {
     if (!isStoragePath(path)) return path;
@@ -462,7 +494,7 @@ async function importBackup(uid, data) {
     return row?.id ?? null;
   };
   for (const name of Array.isArray(data.categories) ? data.categories : []) await catId(name);
-  const existing = new Set(check(await sb.from('recipes').select('title, source_url')).map((r) => `${r.title}|${r.source_url || ''}`));
+  const existing = new Set((await allRows(() => sb.from('recipes').select('title, source_url').order('id'))).map((r) => `${r.title}|${r.source_url || ''}`));
   const fromData = async (v) => {
     if (/^data:image\//.test(String(v || ''))) {
       try { return await uploadBlob(uid, await (await fetch(v)).blob()); } catch { return null; }
@@ -512,6 +544,7 @@ async function invokeImport(body) {
     } catch { /* keep default */ }
     throw new HttpError(status, message);
   }
+  if (data?.draft) data.draft = tidyDraft(data.draft);
   return data;
 }
 
@@ -640,6 +673,16 @@ on('DELETE', /^\/api\/categories\/(\d+)$/, async ({ m }) => {
 
 // recipes
 on('GET', /^\/api\/recipes$/, async ({ query }) => { await requireUid(); return listRecipes(query); });
+// Is this recipe already saved? Same web page, or the same name.
+on('GET', /^\/api\/recipes\/match$/, async ({ query }) => {
+  await requireUid();
+  const page = (u) => String(u || '').toLowerCase().replace(/^https?:\/\/(?:www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+  const url = page(query.get('url'));
+  const title = plain(str(query.get('title'), 200));
+  const rows = await allRows(() => sb.from('recipes').select('id, title, source_url').order('id'));
+  const found = (url && rows.find((r) => page(r.source_url) === url)) || (title && rows.find((r) => plain(r.title) === title));
+  return { match: found ? { id: found.id, title: found.title } : null };
+});
 on('GET', /^\/api\/recipes\/(\w+)$/, async ({ m }) => { await requireUid(); await rawRecipe(m[1]); return { recipe: await hydrate(m[1]) }; });
 on('POST', /^\/api\/recipes$/, async ({ body }) => {
   const uid = await requireUid();
@@ -656,7 +699,9 @@ on('PUT', /^\/api\/recipes\/(\d+)$/, async ({ m, body }) => {
   const image = body && 'image' in body ? await resolveImage(uid, body.image) : existing.image;
   check(await sb.from('recipes').update({ ...d, image, updated_at: new Date().toISOString() }).eq('id', existing.id));
   if (body && 'category_ids' in body) await setCategories(existing.id, body.category_ids);
-  if (existing.image && existing.image !== image) removePhotos(uid, [existing.image]);
+  // Remove photos that aren't used anymore. The picture can be one of the scanned photos.
+  const used = new Set([image, ...d.scans]);
+  removePhotos(uid, [existing.image, ...(existing.scans || [])].filter((p) => p && !used.has(p)));
   return { recipe: await hydrate(existing.id) };
 });
 on('PATCH', /^\/api\/recipes\/(\d+)$/, async ({ m, body }) => {
@@ -891,7 +936,7 @@ on('POST', /^\/api\/import\/text$/, async ({ body }) => {
   await requireUid();
   const text = str(body?.text, 100000);
   if (!text) throw bad('Please paste the recipe text.');
-  return { draft: { ...parseRecipeText(text), source_type: 'text', method: 'text' } };
+  return { draft: { ...parseRecipeText(text, { title: str(body?.title, 200) }), source_url: str(body?.source_url, 2000) || null, source_type: 'text', method: 'text' } };
 });
 // A photo of just the ingredients or just the instructions.
 on('POST', /^\/api\/import\/section$/, async ({ form, onProgress }) => {
@@ -932,7 +977,10 @@ export async function backend(path, { method = 'GET', body, form, onProgress } =
   for (const r of routes) {
     if (r.method !== method) continue;
     const m = url.pathname.match(r.pattern);
-    if (m) return r.fn({ m, body, form, query: url.searchParams, onProgress });
+    if (!m) continue;
+    // Forget the saved list before and after a change, so it never shows old recipes.
+    if (method !== 'GET') listCache = null;
+    try { return await r.fn({ m, body, form, query: url.searchParams, onProgress }); } finally { if (method !== 'GET') listCache = null; }
   }
   throw new HttpError(404, 'Not found.');
 }

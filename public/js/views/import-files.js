@@ -3,6 +3,7 @@ import { api, esc, toast, uploadImage, confirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
 import { state, loadCategories, invalidateCategories } from '../state.js';
 import { navigate } from '../app.js';
+import { guessCategories } from '../lib/categorize.js';
 import { isHeading, headingText } from '../lib/recipe-utils.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -99,6 +100,7 @@ export async function renderImportFiles({ app, isCurrent }) {
           <span class="spacer"></span>
           <label for="cat" class="muted">Put them in category:</label>
           <select id="cat">
+            <option value="auto">Sort them for me</option>
             <option value="">No category</option>
             ${categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
           </select>
@@ -160,10 +162,10 @@ export async function renderImportFiles({ app, isCurrent }) {
     updateCount();
     app.querySelector('#cancel').onclick = () => navigate('/add');
     app.querySelector('#start-over').onclick = (e) => { e.preventDefault(); e.stopPropagation(); state.leaveGuard = null; pickScreen(); };
-    app.querySelector('#go').onclick = () => save(items.filter((i) => i.selected), app.querySelector('#cat')?.value);
+    app.querySelector('#go').onclick = () => save(items.filter((i) => i.selected), app.querySelector('#cat')?.value, categories);
   };
 
-  const save = async (chosen, categoryId) => {
+  const save = async (chosen, categoryId, categories) => {
     state.leaveGuard = async () => confirmDialog({
       title: 'Stop importing?', message: "Recipes are still being imported. If you leave, the rest won't be imported.",
       confirm: 'Stop and leave', cancel: 'Keep importing', danger: true,
@@ -181,7 +183,7 @@ export async function renderImportFiles({ app, isCurrent }) {
         }
         await api('/api/recipes', {
           method: 'POST',
-          body: { ...it.draft, source_type: 'text', image, category_ids: categoryId ? [Number(categoryId)] : [] },
+          body: { ...it.draft, source_type: 'text', image, category_ids: categoryId === 'auto' ? guessCategories(it.draft, categories) : categoryId ? [Number(categoryId)] : [] },
         });
         done++;
       } catch (e) {

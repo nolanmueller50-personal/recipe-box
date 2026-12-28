@@ -218,7 +218,7 @@ if (want(1)) {
     await page.fill('#new', 'milk, eggs');
     await page.click('#add button[type=submit]');
     await page.locator('.shop-group', { hasText: 'Other items' }).waitFor();
-    await page.locator('.shop-list input[type=checkbox]').first().check();
+    await page.locator('.shop-list input[type=checkbox]').first().click();
     await page.getByText('In the cart (1)').waitFor();
     await shot(page, '06-shopping-list');
     await page.click('#clear-done');
@@ -235,8 +235,9 @@ if (want(1)) {
     await page.locator('.tweak-note', { hasText: 'Edited from the original' }).waitFor();
     await shot(page, '07-edited-note', false);
     await page.click('.tweak-note >> text=View');
-    await page.locator('.modal li', { hasText: '1 1/2 tablespoons chili powder' }).waitFor();
+    await page.locator('.modal > ul li', { hasText: '1 1/2 tablespoons chili powder' }).waitFor();
     await shot(page, '07-original-version', false);
+    await page.locator('.changes .added', { hasText: '1 tsp cumin' }).waitFor();
     await page.click('.modal [data-restore]');
     await page.click('.modal-backdrop:last-child [data-yes]');
     await toast(page, 'Original restored');
@@ -535,7 +536,7 @@ if (want(2)) {
     await page.locator('.scan-thumbs img').waitFor();
     await shot(page, '24-phone-review-scan');
     await page.click('#use-scan');
-    await page.click('#cats .chip:has-text("Desserts")');
+    await page.locator('#cats .chip.on', { hasText: 'Desserts' }).waitFor(); // guessed from "Cookies"
     await page.click('#save');
     await page.getByRole('heading', { name: 'Chewy Oatmeal Cookies' }).waitFor();
     await page.getByRole('heading', { name: 'Original photo' }).waitFor();
@@ -1060,6 +1061,211 @@ if (want(3)) {
     await page.click('.modal [data-close]');
     await deleteAccount(page, 'tabletpass');
   });
+  await page.context().close();
+}
+
+// =====================================================================
+async function signUp(page, name, who, password) {
+  await page.goto(BASE + '/#/signup');
+  await page.fill('#name', name);
+  await page.fill('#email', email(who));
+  await page.fill('#password', password);
+  await page.click('button[type=submit]');
+  await page.getByText('Your recipe box is empty').waitFor();
+}
+const typeIn = async (page, r) => {
+  await page.goto(BASE + '/#/add/manual');
+  await page.fill('#title', r.title);
+  for (const f of ['servings', 'ingredients', 'instructions']) if (r[f]) await page.fill(`#${f}`, r[f]);
+  await page.click('#save');
+  await page.getByRole('heading', { name: r.title, exact: true }).waitFor();
+};
+
+if (want(7)) {
+  console.log('\nScenario 7: Grandma has a box of handwritten cards');
+  const page = await newPage('cards', { ...devices['iPhone 13'] });
+  const card = (name) => ({ name, mimeType: 'image/jpeg', buffer: fs.readFileSync('test/fixtures/recipe-photo.jpg') });
+  await step('add a stack of cards: names, a back side, auto category', page, async () => {
+    await signUp(page, 'Grandma', 'grandma', 'cardspass1');
+    await page.click('.tabbar >> text=Add');
+    await page.click('text=Add a stack of cards');
+    await page.locator('[aria-label="Choose card photos"]').setInputFiles([card('1.jpg'), card('2.jpg'), card('3.jpg'), card('4.jpg')]);
+    await page.waitForFunction(() => document.querySelectorAll('.stack-item').length === 4);
+    await page.fill('[data-name="0"]', 'Apple Pie');
+    await page.check('[data-back="1"]');
+    await page.fill('[data-name="2"]', 'Beef Stew');
+    await page.locator('#cards-save', { hasText: 'Save 3 recipes' }).waitFor();
+    assert.equal(await page.inputValue('[data-name="0"]'), 'Apple Pie', 'names survive marking a back side');
+    await shot(page, '70-card-stack');
+    await page.click('#cards-save');
+    await page.getByText('1 card without a name').waitFor();
+    await page.click('.modal [data-yes]');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 3, null, { timeout: 40000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('.recipe-card img')].filter((i) => i.naturalWidth > 0).length > 0, null, { timeout: 15000 });
+    await shot(page, '71-cards-library', false);
+    await page.click('#chips .chip:has-text("Desserts")');
+    await page.waitForFunction(() => document.querySelectorAll('.recipe-card').length === 1);
+    await page.click('.recipe-card:has-text("Apple Pie")');
+    await page.waitForFunction(() => document.querySelectorAll('[data-scan]').length === 2);
+  });
+  await step('a photo-only recipe can be read and cooked from its photo', page, async () => {
+    await page.waitForFunction(() => document.querySelector('.card-photo')?.naturalWidth > 0, null, { timeout: 15000 });
+    await page.click('text=Start cooking');
+    await page.locator('.cook-mode .card-photo').first().waitFor();
+    await shot(page, '72-cook-from-photo', false);
+    await page.locator('.cook-mode [data-close]').first().click();
+  });
+  await step('type it in later with the photo on screen; add and remove photos', page, async () => {
+    await page.click('.action-row >> text=Edit');
+    await page.locator('#typing-photo img').first().waitFor();
+    await page.locator('#ingredients').click();
+    await page.waitForTimeout(500);
+    await page.keyboard.type('6 apples');
+    await page.waitForTimeout(300);
+    assert.ok(await page.evaluate(() => document.querySelector('#ingredients').getBoundingClientRect().top >= document.querySelector('#typing-photo').getBoundingClientRect().bottom - 2), 'the line being typed is not behind the photo');
+    assert.ok(await page.evaluate(() => { const r = document.querySelector('#typing-photo').getBoundingClientRect(); return r.bottom > 60 && r.top < 80; }), 'photo stays in view while typing');
+    await shot(page, '73-type-with-photo', false);
+    await page.locator('#add-scan').setInputFiles('test/fixtures/recipe-card.png');
+    await page.waitForFunction(() => document.querySelectorAll('[data-scan]').length === 3, null, { timeout: 20000 });
+    await page.click('[data-rm-scan="1"]');
+    await page.click('.modal [data-yes]');
+    await page.waitForFunction(() => document.querySelectorAll('#scans [data-scan]').length === 2);
+    await page.click('#use-scan');
+    await page.click('#save');
+    await page.locator('.ing-list', { hasText: '6 apples' }).waitFor();
+    assert.equal(await page.locator('[data-scan]').count(), 2);
+  });
+  await step('removing the picture keeps the scanned photo it came from', page, async () => {
+    await page.click('.action-row >> text=Edit');
+    await page.click('#img-remove');
+    await page.click('#save');
+    await toast(page, 'Changes saved');
+    await page.locator('.scan-thumbs img').first().waitFor();
+    await page.waitForTimeout(1500);
+    const ok = await page.evaluate(async () => {
+      const urls = [...document.querySelectorAll('.scan-thumbs img')].map((i) => i.src);
+      return Promise.all(urls.map(async (u) => (await fetch(`${u}&again=${Date.now()}`, { cache: 'no-store' })).ok));
+    });
+    assert.deepEqual(ok, [true, true]);
+  });
+  await step('clean up the cards account', page, () => deleteAccount(page, 'cardspass1'));
+  await page.context().close();
+}
+
+if (want(8)) {
+  console.log('\nScenario 8: Someone who always tweaks recipes');
+  const page = await newPage('tweaker');
+  await step('scale to any number of servings, conversions included', page, async () => {
+    await signUp(page, 'Tess', 'tweaker', 'tweakpass1');
+    await typeIn(page, { title: 'Weeknight Curry', servings: 'Serves 4-6', ingredients: '1 cup (240 ml) coconut milk\n1,000 g chicken\nabout 2 cups rice\n1 (14 oz) can tomatoes\nsalt', instructions: 'Cook the rice.\nCook the chicken in 1 cup coconut milk.\nServe.' });
+    await page.click('.scaler [data-f="2"]');
+    assert.deepEqual(await page.locator('.ing-list li').allInnerTexts(), ['2 cups (480 ml) coconut milk', '2000 g chicken', 'about 4 cups rice', '2 (14 oz) can tomatoes', 'salt']);
+    await page.locator('.fact', { hasText: 'Serves 8–12' }).waitFor();
+    await page.getByText('Amounts written inside the steps').waitFor();
+    await page.click('.scaler [data-f="other"]');
+    await page.fill('#prompt-input', '10');
+    await page.click('.modal button[type=submit]');
+    await page.locator('.ing-list', { hasText: '2 1/2 cups (600 ml) coconut milk' }).waitFor();
+    await shot(page, '80-custom-scale');
+    await page.click('.scaler [data-f="1"]');
+  });
+  await step('ticks do not jump to other lines after an edit', page, async () => {
+    await page.locator('.ing-list input').nth(1).check();
+    await page.reload();
+    await page.locator('.ing-list input').nth(1).waitFor();
+    assert.equal(await page.locator('.ing-list input:checked').count(), 1, 'kept on reload');
+    await page.click('.action-row >> text=Edit');
+    await page.fill('#ingredients', '2 tbsp curry paste\n1 cup (240 ml) coconut milk\n800 g chicken\nabout 2 cups rice\n1 (14 oz) can tomatoes\nsalt');
+    await page.click('#save');
+    await page.locator('.ing-list', { hasText: 'curry paste' }).waitFor();
+    assert.equal(await page.locator('.ing-list input:checked').count(), 0);
+  });
+  await step('see exactly what changed, restore, and undo the restore', page, async () => {
+    await page.click('.tweak-note >> text=View');
+    assert.deepEqual(await page.locator('.changes li').evaluateAll((l) => l.map((x) => `${x.className} ${x.lastChild.textContent}`)),
+      ['added 2 tbsp curry paste', 'removed 1,000 g chicken', 'added 800 g chicken']);
+    await shot(page, '81-what-changed', false);
+    await page.click('.modal [data-restore]');
+    await page.click('.modal-backdrop:last-child [data-yes]');
+    await page.locator('.ing-list', { hasText: '1,000 g chicken' }).waitFor();
+    await page.locator('.toast button', { hasText: 'Undo' }).click();
+    await page.locator('.ing-list', { hasText: '800 g chicken' }).waitFor();
+    await page.reload();
+    await page.locator('.ing-list', { hasText: 'curry paste' }).waitFor();
+  });
+  await step('clean up the tweaker account', page, () => deleteAccount(page, 'tweakpass1'));
+  await page.context().close();
+}
+
+if (want(9)) {
+  console.log('\nScenario 9: Someone who only uses recipes from the internet, and shops from their phone');
+  const page = await newPage('online', { ...devices['iPhone 13'] });
+  await step('a copied web page keeps its name, link and category', page, async () => {
+    await signUp(page, 'Olive', 'online', 'onlinepass1');
+    await page.goto(BASE + '/#/add/text?from=' + encodeURIComponent('https://www.example.com/creamy-tomato-soup/?utm_source=x'));
+    await page.locator('#text').waitFor();
+    await page.evaluate(() => {
+      const el = document.querySelector('#text');
+      const text = 'Menu\nHome\nSign in\nCreamy Tomato Soup\nI love soup because my story is very long.\nIngredients\n1½\ncups tomatoes\n2 tbsp cream\nCook Mode\nDirections\n1\nWarm the tomatoes in a pot.\n2\nStir in the cream and serve.\nNutrition Facts\n200 calories';
+      const data = new DataTransfer();
+      data.setData('text/html', '<nav>Menu</nav><h1>Creamy Tomato Soup</h1><p>x</p>');
+      data.setData('text/plain', text);
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+      el.value = text;
+    });
+    await page.click('button[type=submit]');
+    await page.getByRole('heading', { name: 'Check your recipe' }).waitFor();
+    assert.equal(await page.inputValue('#title'), 'Creamy Tomato Soup');
+    assert.equal(await page.inputValue('#ingredients'), '1 1/2 cups tomatoes\n2 tbsp cream');
+    assert.equal(await page.inputValue('#instructions'), 'Warm the tomatoes in a pot.\nStir in the cream and serve.');
+    assert.match(await page.inputValue('#source'), /creamy-tomato-soup/);
+    assert.match(await page.locator('#cats .chip.on').innerText(), /Soups/);
+    await page.click('#save');
+    await toast(page, 'Recipe saved');
+  });
+  await step('saving the same page again says you already have it', page, async () => {
+    await page.goto(BASE + '/#/add/text?from=' + encodeURIComponent('http://example.com/creamy-tomato-soup'));
+    await page.fill('#text', 'Another name\nIngredients\n1 egg\n2 cups milk\nDirections\nMix it all together well.');
+    await page.click('button[type=submit]');
+    await page.locator('#have-it', { hasText: 'You already have Creamy Tomato Soup' }).waitFor();
+    await shot(page, '90-already-have-it', false);
+    await page.click('#cancel');
+    await page.click('.modal [data-yes]');
+  });
+  await step('search ignores accents and finds categories; "No category" lists the rest', page, async () => {
+    await typeIn(page, { title: 'Jalapeño Crème', ingredients: '1 jalapeño' });
+    await page.goto(BASE + '/#/');
+    const shown = (n) => page.waitForFunction((k) => document.querySelectorAll('.recipe-card').length === k, n);
+    await shown(2);
+    await page.fill('#q', 'jalapeno creme');
+    await shown(1);
+    await page.fill('#q', 'stews');
+    await page.locator('.recipe-card', { hasText: 'Tomato Soup' }).waitFor();
+    await page.fill('#q', '');
+    await shown(2);
+    await page.click('#chips .chip:has-text("No category")');
+    await shown(1);
+    await page.locator('.recipe-card', { hasText: 'Jalapeño' }).waitFor();
+  });
+  await step('shopping: "2 onions, diced" is one thing; quick ticking works', page, async () => {
+    await page.goto(BASE + '/#/shopping');
+    for (const t of ['2 onions, diced', 'milk, eggs, bread']) {
+      const n = await page.locator('.shop-list li').count();
+      await page.fill('#new', t);
+      await page.click('#add button');
+      await page.waitForFunction((k) => document.querySelectorAll('.shop-list li').length > k, n);
+    }
+    assert.deepEqual(await page.locator('.shop-list .t').allInnerTexts(), ['2 onions, diced', 'milk', 'eggs', 'bread']);
+    await page.evaluate(() => { for (const t of ['milk', 'eggs', '2 onions, diced']) [...document.querySelectorAll('.shop-list label')].find((l) => l.textContent.includes(t)).click(); });
+    await page.locator('.shop-group', { hasText: 'In the cart (3)' }).waitFor();
+    await page.waitForTimeout(1500);
+    await page.reload();
+    await page.locator('.shop-group', { hasText: 'In the cart (3)' }).waitFor();
+    // Clearing right after a tick includes that tick.
+    await page.evaluate(() => { document.querySelector('.shop-list input').click(); document.querySelector('#clear-done').click(); });
+    await page.getByText('Your list is empty').waitFor();
+  });
+  await step('clean up the online account', page, () => deleteAccount(page, 'onlinepass1'));
   await page.context().close();
 }
 

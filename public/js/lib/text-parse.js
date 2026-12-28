@@ -8,7 +8,7 @@ const TAIL = String.raw`\s*(?:\([^)]{0,40}\))?\s*:?\s*$`;
 export const ING_HEAD = new RegExp(String.raw`^\s*(?:ingredients?(?: list)?|what you(?:'|’)?ll need|you(?:'|’)?ll need|you will need|shopping list)` + TAIL, 'i');
 export const INS_HEAD = new RegExp(String.raw`^\s*(?:instructions?|directions?|method|preparation|procedure|steps|how to make(?: it)?|to make)` + TAIL, 'i');
 export const NOTES_HEAD = new RegExp(String.raw`^\s*(?:notes?|recipe notes?|tips?|cook(?:'|’)?s notes?|variations?)` + TAIL, 'i');
-export const SKIP_HEAD = /^\s*(?:nutrition(?:al)?(?: facts| info(?:rmation)?)?|equipment|did you make (?:this|it)|comments?|reviews?|leave a (?:comment|review|reply)|rate this recipe|related recipes|you (?:may|might) also like|more recipes|keyword|course|cuisine|author|calories)\b.*$/i;
+export const SKIP_HEAD = /^\s*(?:nutrition(?:al)?(?: facts| info(?:rmation)?)?|equipment|did you make (?:this|it)|comments?|reviews?|leave a (?:comment|review|reply)|rate this recipe|related recipes|(?:show )?nutrition facts|you (?:may|might) (?:also )?like|enter your email|newsletter|showing items|more recipes|(?:toggle )?cook mode|prevent screen|shop (?:this )?recipe|top tips?|keyword|course|cuisine|author|calories)\b.*$/i;
 export const SERVES = /^\s*(?:serves|servings?|yield|yields|makes)\s*:?\s*(.+)$/i;
 // "Prep time: 15 min", "Cook: 1 hour", "Ready in 30 minutes" (but not a step like "Bake for 10 minutes").
 export const TIME = /^\s*(prep|preparation|cook|cooking|bake|baking|total|ready in)(?:\s*time\s*:?|\s*:|(?<=ready in))\s*(.+)$/i;
@@ -16,7 +16,7 @@ const UNITS = /\b(cups?|c\.|tbsps?|tablespoons?|tbs|tsps?|teaspoons?|oz|ounces?|
 
 const BULLET = /^\s*(?:[-–—•*·●○▪◦‣⁃▢□☐✓✔]|\[\s?\])\s*/;
 const STEP_NUM = /^\s*(?:step\s*)?(\d{1,2})\s*[.):]\s*(?=\S)/i;
-const STEP_WORD = /^\s*step\s*(\d{1,2})\s*$/i; // "Step 1" on its own line
+const STEP_WORD = /^\s*(?:step\s*)?(\d{1,2})\s*[.):]?\s*$/i; // "Step 1" or "1" on its own line
 
 function cleanLine(line) {
   return normalizeFractions(line)
@@ -143,13 +143,58 @@ export function parseSection(text, section) {
   return parseRecipeText(`Photo\n${isIng ? 'Ingredients' : 'Instructions'}\n${body.join('\n')}`, { ocr: true })[section];
 }
 
+/** Tidy pasted text: email headers, recipes written as one paragraph, amounts on a line of their own. */
+function preparePasted(input) {
+  let subject = '';
+  let lines = String(input ?? '').replace(/\r/g, '').split('\n');
+  const first = lines.slice(0, 12).filter((l) => l.trim());
+  if (first.filter((l) => /^\s*(?:from|to|sent|date|subject|cc|reply-to)\s*:/i.test(l)).length >= 2) {
+    let seen = 0;
+    lines = lines.filter((l) => {
+      if (seen++ > 14) return true;
+      const m = l.match(/^\s*(from|to|sent|date|subject|cc|reply-to)\s*:\s*(.*)$/i);
+      if (!m) return !/^-+\s*(?:forwarded|original) message/i.test(l.trim());
+      if (/subject/i.test(m[1])) subject = m[2].replace(/^(?:(?:re|fwd?)\s*:\s*)+/i, '').trim();
+      return false;
+    });
+  }
+  lines = lines.filter((l) => !/^\s*sent from my \w+/i.test(l));
+  const text = lines.join('\n')
+    // "Tacos. Ingredients: 1 lb chicken, ... Directions: Cook ..." all in one paragraph
+    .replace(/([^\n]*?[^\s,(])[ \t]+(ingredients|directions|instructions|method)\s*:[ \t]*(?=\S)/gi, '$1\n$2:\n')
+    .replace(/^([ \t]*(?:ingredients|directions|instructions|method))\s*:[ \t]*(?=\S)/gim, '$1:\n')
+    // "1½" on one line and "cups flour" on the next
+    .replace(/^([ \t]*[\d¼½¾⅓⅔⅛⅜⅝⅞/ ]{1,6})\n(?:[ \t]*\n)?(?=[ \t]*[a-z(])/gm, '$1 ');
+  return { text, subject };
+}
+
+/** "1 lb chicken, 1 packet seasoning, 8 tortillas" is three ingredients; "1 onion, diced" is one. */
+function splitIngredientLine(line) {
+  const parts = line.split(/[,;]\s+(?=(?:\d|an? |salt\b|pepper\b))/i);
+  return parts.length >= 3 && parts.filter((p) => parseQuantity(p)).length >= 2 ? parts.map((p) => p.replace(/[.]$/, '')) : [line];
+}
+
+/** The recipe's name in a copied web page: usually repeated, near the ingredients, and not a menu item. */
+function pageTitle(head) {
+  const seen = new Map();
+  head.forEach((l, i) => {
+    if (l.length < 6 || l.length > 90 || l.split(' ').length < 2 || /[.!?]$|\b(?:sign (?:in|up)|log ?in|subscribe|newsletter|jump to|skip to|print|save|share|comments?|reviews?|cookies? policy|menu|search|rating|recipes$)\b/i.test(l)) return;
+    const k = l.toLowerCase();
+    const e = seen.get(k) || { line: l, n: 0 };
+    e.n++;
+    e.at = i;
+    seen.set(k, e);
+  });
+  return [...seen.values()].filter((e) => e.n > 1).sort((a, b) => b.at - a.at)[0]?.line || '';
+}
+
 /** Parse plain recipe text into a draft recipe. Pass { ocr: true } for text read from a photo. */
-export function parseRecipeText(input, { ocr = false } = {}) {
+export function parseRecipeText(input, { ocr = false, title = '' } = {}) {
   const draft = {
     title: '', description: '', image: null, servings: '', prep_minutes: null, cook_minutes: null,
     total_minutes: null, ingredients: [], instructions: [], notes: '', suggested_categories: [],
   };
-  const text = ocr ? cleanOcrText(input) : String(input ?? '');
+  const { text, subject } = ocr ? { text: cleanOcrText(input), subject: '' } : preparePasted(input);
   const lines = text.replace(/\r/g, '').split('\n').map(cleanLine).flatMap(splitMetaLine);
 
   const ingStart = bestIngredientHeading(lines);
@@ -176,6 +221,8 @@ export function parseRecipeText(input, { ocr = false } = {}) {
     if (section !== 'head' && ING_HEAD.test(line) && section !== 'skip') { section = 'ing'; return; }
     if (INS_HEAD.test(line)) { section = 'ins'; sawHeadings = true; return; }
     if (sawHeadings && NOTES_HEAD.test(line)) { section = 'notes'; return; }
+    // Tabs next to the heading ("Ingredients | Nutrition | Units:") aren't the end of the list.
+    if (section === 'ing' && !ing.length && /^(?:nutrition|units:?)$/i.test(line)) return;
     if (sawHeadings && SKIP_HEAD.test(line) && line.length < 60) { section = 'skip'; return; }
     if (section === 'skip') return;
     // "Ingredients: 2 eggs" (heading + content on one line)
@@ -197,7 +244,8 @@ export function parseRecipeText(input, { ocr = false } = {}) {
 
   if (!sawHeadings) {
     // No headings: classify each line by its shape.
-    const rest = head.splice(1);
+    // The first line is the name, unless the name is already known (an email's subject).
+    const rest = head.splice((title || subject) && head[0] !== (title || subject) ? 0 : 1);
     let seenStep = false;
     for (const line of rest) {
       if (!seenStep && looksLikeIngredient(line)) ing.push(line);
@@ -215,7 +263,12 @@ export function parseRecipeText(input, { ocr = false } = {}) {
 
   // Title: first short line of the header that isn't site chrome.
   const titleIdx = head.findIndex((l) => l.length <= 100 && /[a-z]/i.test(l) && !/^(jump to|skip to|print|pin|save|home|menu|search)\b/i.test(l));
-  if (titleIdx >= 0) {
+  const known = title || subject || (head.length > 15 ? pageTitle(head) : '');
+  if (known) {
+    draft.title = known;
+    const at = head.indexOf(known);
+    if (at >= 0) head.splice(at, 1);
+  } else if (titleIdx >= 0) {
     draft.title = head[titleIdx].replace(/^#+\s*/, '').replace(/[:.]$/, '');
     head.splice(titleIdx, 1);
   }
@@ -224,7 +277,7 @@ export function parseRecipeText(input, { ocr = false } = {}) {
   draft.description = desc.length <= 300 && head.length <= 3 ? desc : '';
 
   // Ingredients: one per line. Wrapped lines (no number, start lowercase) join the previous one.
-  for (const raw of ing) {
+  for (const raw of ocr ? ing : ing.flatMap(splitIngredientLine)) {
     const line = stripBullet(raw);
     if (!line) continue;
     const prev = draft.ingredients[draft.ingredients.length - 1];
@@ -234,7 +287,12 @@ export function parseRecipeText(input, { ocr = false } = {}) {
       draft.ingredients.push(line);
     }
   }
-  draft.instructions = mergeSteps(ins);
+  // "1 In a pan…", "2 Mix…": step numbers copied without a dot.
+  const bare = ins.filter((l) => /^\d{1,2} [A-Z]/.test(l));
+  const counted = !ocr && bare.length > 1 && bare.every((l, i) => parseInt(l, 10) === i + 1);
+  draft.instructions = mergeSteps(counted ? ins.map((l) => (bare.includes(l) ? l.replace(' ', '. ') : l)) : ins);
+  if (!/[a-z\d]/i.test(draft.servings)) draft.servings = '';
+  draft.servings = draft.servings.replace(/\s*(?:tap|hover|click)\b.*$/i, '');
   draft.notes = notes.join('\n');
   return draft;
 }

@@ -1,11 +1,18 @@
 import { api, esc, toast, confirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
 
+/** "milk, eggs" is two things; "2 onions, diced" is one. */
+const splitItems = (text) => text.split(/\d/.test(text) ? /\s*,\s*(?=\d)|\n/ : /\s*,\s*|\n/).map((t) => t.trim()).filter(Boolean);
+
 export async function renderShopping({ app, isCurrent }) {
   document.title = 'Shopping list · Recipe Box';
   let { items } = await api('/api/shopping');
   if (!isCurrent()) return;
   app.className = 'narrow';
+
+  // Ticks are saved in the background; other changes wait for them so none get lost.
+  let ticks = Promise.resolve();
+  const change = async (path, options) => { await ticks; return (await api(path, options)).items; };
 
   const draw = () => {
     const open = items.filter((i) => !i.checked);
@@ -42,29 +49,33 @@ export async function renderShopping({ app, isCurrent }) {
       const text = input.value.trim();
       if (!text) return;
       try {
-        items = (await api('/api/shopping', { method: 'POST', body: { items: text.split(/\s*,\s*|\n/).filter(Boolean) } })).items;
+        items = await change('/api/shopping', { method: 'POST', body: { items: splitItems(text) } });
         draw();
         app.querySelector('#new').focus();
       } catch (ex) { toast(ex.message, { error: true }); }
     };
     app.querySelectorAll('input[data-id]').forEach((cb) => {
-      cb.onchange = async () => {
-        try { items = (await api(`/api/shopping/${cb.dataset.id}`, { method: 'PATCH', body: { checked: cb.checked } })).items; draw(); } catch (ex) { toast(ex.message, { error: true }); }
+      cb.onchange = () => {
+        // Show it right away: in a store people tick several things quickly, often on a slow connection.
+        const item = items.find((i) => i.id === Number(cb.dataset.id));
+        item.checked = cb.checked;
+        draw();
+        const save = api(`/api/shopping/${item.id}`, { method: 'PATCH', body: { checked: item.checked } })
+          .catch((ex) => { item.checked = !item.checked; if (isCurrent()) draw(); toast(ex.message, { error: true }); });
+        ticks = Promise.all([ticks, save]);
       };
     });
     app.querySelectorAll('[data-del]').forEach((b) => {
       b.onclick = async () => {
-        try { items = (await api(`/api/shopping/${b.dataset.del}`, { method: 'DELETE' })).items; draw(); } catch (ex) { toast(ex.message, { error: true }); }
+        try { items = await change(`/api/shopping/${b.dataset.del}`, { method: 'DELETE' }); draw(); } catch (ex) { toast(ex.message, { error: true }); }
       };
     });
     app.querySelector('#clear-done')?.addEventListener('click', async () => {
-      items = (await api('/api/shopping?checked=1', { method: 'DELETE' })).items;
-      draw();
+      try { items = await change('/api/shopping?checked=1', { method: 'DELETE' }); draw(); } catch (ex) { toast(ex.message, { error: true }); }
     });
     app.querySelector('#clear-all')?.addEventListener('click', async () => {
       if (!(await confirmDialog({ title: 'Clear the whole list?', confirm: 'Clear list', danger: true }))) return;
-      items = (await api('/api/shopping', { method: 'DELETE' })).items;
-      draw();
+      try { items = await change('/api/shopping', { method: 'DELETE' }); draw(); } catch (ex) { toast(ex.message, { error: true }); }
     });
     app.querySelector('#share')?.addEventListener('click', async () => {
       const text = 'Shopping list\n' + items.filter((i) => !i.checked).map((i) => `• ${i.text}`).join('\n');

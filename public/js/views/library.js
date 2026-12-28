@@ -40,12 +40,14 @@ export async function renderLibrary({ app, query, isCurrent }) {
   sortEl.value = f.sort;
   if (!sortEl.value) { f.sort = 'newest'; sortEl.value = 'newest'; } // unknown saved value
 
+  let uncategorized = 0;
   const renderChips = () => {
     const chip = (key, label, n, on, extra = '') => `<button type="button" class="chip ${on ? 'on' : ''}" data-key="${esc(key)}" aria-pressed="${on}">${extra}${esc(label)}${n != null ? ` <span class="n">${n}</span>` : ''}</button>`;
     app.querySelector('#chips').innerHTML = [
       chip('', 'All', null, !f.category && !f.favorite),
       chip('fav', 'Favorites', null, f.favorite, icon('heart')),
       ...categories.filter((c) => c.count > 0 || String(c.id) === f.category).map((c) => chip(String(c.id), c.name, c.count, f.category === String(c.id))),
+      ...(f.category === 'none' || (uncategorized && categories.some((c) => c.count > 0)) ? [chip('none', 'No category', uncategorized, f.category === 'none')] : []),
     ].join('');
     app.querySelectorAll('#chips .chip').forEach((b) => {
       b.onclick = () => {
@@ -67,8 +69,9 @@ export async function renderLibrary({ app, query, isCurrent }) {
     if (f.category) params.set('category', f.category);
     if (f.favorite) params.set('favorite', '1');
     params.set('sort', f.sort);
-    const { recipes, total } = await api('/api/recipes?' + params);
+    const { recipes, total, uncategorized: loose } = await api('/api/recipes?' + params);
     if (my !== seq || !isCurrent()) return;
+    if (loose !== uncategorized) { uncategorized = loose; renderChips(); }
     app.querySelector('#count').textContent = total ? `(${total})` : '';
     const box = app.querySelector('#results');
     if (!total) {

@@ -1,11 +1,13 @@
-import { api, esc, toast, modal, confirmDialog, starInput, starsDisplay, recipeImage, formatDate, todayIso, lightbox } from '../ui.js';
+import { api, esc, toast, modal, confirmDialog, promptDialog, starInput, starsDisplay, recipeImage, formatDate, todayIso, lightbox } from '../ui.js';
 import { icon } from '../icons.js';
 import { invalidateCategories } from '../state.js';
 import { navigate } from '../app.js';
-import { scaleIngredient, isHeading, headingText, servingsNumber, formatMinutes, formatQuantity } from '../lib/recipe-utils.js';
+import { diffLines } from '../lib/line-diff.js';
+import { scaleIngredient, scaleServings, isHeading, headingText, servingsNumber, formatMinutes, formatQuantity, parseQuantity } from '../lib/recipe-utils.js';
 
 const FACTORS = [0.5, 1, 1.5, 2, 3];
-const factorLabel = (f) => (f === 0.5 ? '½×' : f === 1.5 ? '1½×' : `${f}×`);
+const factorLabel = (f) => (f === 0.5 ? '½×' : f === 1.5 ? '1½×' : `${formatQuantity(f)}×`);
+const SCALED_NOTE = 'Amounts written inside the steps are for the original size.';
 
 function sameContent(r) {
   const o = r.original;
@@ -60,18 +62,21 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
   const storeKey = `rb-check-${id}`;
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem(storeKey) || '{}'); } catch { /* ignore */ }
-  const ingChecked = new Set(saved.ing || []);
-  const stepDone = new Set(saved.steps || []);
+  // Ticks belong to certain lines, so they are dropped when the recipe has been edited.
+  const linesKey = () => JSON.stringify([r.ingredients, r.instructions]);
+  const same = saved.lines === linesKey();
+  const ingChecked = new Set((same && saved.ing) || []);
+  const stepDone = new Set((same && saved.steps) || []);
   let factor = saved.factor || 1;
-  const persist = () => sessionStorage.setItem(storeKey, JSON.stringify({ ing: [...ingChecked], steps: [...stepDone], factor }));
+  const persist = () => sessionStorage.setItem(storeKey, JSON.stringify({ ing: [...ingChecked], steps: [...stepDone], factor, lines: linesKey() }));
+  const clearTicks = () => { ingChecked.clear(); stepDone.clear(); persist(); };
 
   const draw = () => {
     // Keep notes that were typed but not saved yet when the page is redrawn.
     const oldNotes = app.querySelector('#notes');
     const unsavedNotes = oldNotes && oldNotes.value !== (r.notes || '') ? oldNotes.value : null;
-    const base = servingsNumber(r.servings);
     const servingsText = r.servings
-      ? (factor !== 1 && base ? `${formatQuantity(base * factor)} <span class="muted">(was ${esc(r.servings)})</span>` : esc(r.servings))
+      ? (factor !== 1 && scaleServings(r.servings, factor) ? `${esc(scaleServings(r.servings, factor))} <span class="muted">(was ${esc(r.servings)})</span>` : esc(r.servings))
       : '';
     const facts = [
       r.servings && ['Servings', servingsText],
@@ -86,7 +91,7 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
     app.innerHTML = `
       <a class="back-link no-print" href="#/" data-link>${icon('back')} All recipes</a>
       <div class="recipe-top">
-        <div class="recipe-hero">${recipeImage(r)}</div>
+        <div class="recipe-hero">${recipeImage({ ...r, image: r.image || r.scans[0] })}</div>
         <div class="recipe-info">
           ${r.categories.length ? `<div class="cats">${r.categories.map((c) => `<a class="tag" href="#/?category=${c.id}" data-link>${esc(c.name)}</a>`).join('')}</div>` : ''}
           <h1>${esc(r.title)}</h1>
@@ -122,13 +127,15 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
         <section class="card">
           <div class="section-title">
             <h2>Ingredients</h2>
-            ${r.ingredients.length ? `<div class="scaler" role="group" aria-label="Scale recipe">${FACTORS.map((f) => `<button type="button" data-f="${f}" class="${f === factor ? 'on' : ''}" aria-pressed="${f === factor}">${factorLabel(f)}</button>`).join('')}</div>` : ''}
+            ${r.ingredients.length ? `<div class="scaler" role="group" aria-label="Scale recipe">${FACTORS.map((f) => `<button type="button" data-f="${f}" class="${f === factor ? 'on' : ''}" aria-pressed="${f === factor}">${factorLabel(f)}</button>`).join('')}<button type="button" data-f="other" class="${FACTORS.includes(factor) ? '' : 'on'}" aria-pressed="${!FACTORS.includes(factor)}" aria-label="Another size">${FACTORS.includes(factor) ? '…' : factorLabel(factor)}</button></div>` : ''}
           </div>
           ${r.ingredients.length ? `<ul class="ing-list">${listHtml(r.ingredients, 'ing', factor, ingChecked)}</ul>` : '<p class="muted">No ingredients yet. <a href="#/recipe/' + id + '/edit" data-link>Add some</a>.</p>'}
         </section>
         <section>
           <div class="section-title"><h2>Instructions</h2>${r.instructions.length ? '<span class="hint no-print">Tap a step to mark it done</span>' : ''}</div>
-          ${r.instructions.length ? `<ol class="step-list">${listHtml(r.instructions, 'step', factor, stepDone)}</ol>` : '<p class="muted">No instructions yet.</p>'}
+          ${factor !== 1 && r.instructions.length ? `<p class="hint">${SCALED_NOTE}</p>` : ''}
+          ${r.instructions.length ? `<ol class="step-list">${listHtml(r.instructions, 'step', factor, stepDone)}</ol>`
+    : r.scans.length ? r.scans.map((s) => `<img class="card-photo" src="${esc(s)}" alt="Photo of the recipe">`).join('') : '<p class="muted">No instructions yet.</p>'}
 
           ${r.scans.length ? `<div class="card mt"><h3>Original photo${r.scans.length > 1 ? 's' : ''}</h3><div class="scan-thumbs">${r.scans.map((s, i) => `<button type="button" data-scan="${esc(s)}" aria-label="View page ${i + 1}"><img src="${esc(s)}" alt=""></button>`).join('')}</div></div>` : ''}
 
@@ -183,7 +190,20 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
       } catch (ex) { toast(ex.message, { error: true }); }
     };
     app.querySelectorAll('.scaler button').forEach((b) => {
-      b.onclick = () => { factor = Number(b.dataset.f); persist(); draw(); };
+      b.onclick = async () => {
+        if (b.dataset.f === 'other') {
+          const base = servingsNumber(r.servings);
+          const answer = await promptDialog(base
+            ? { title: 'How many servings?', label: `This recipe makes: ${r.servings}`, value: formatQuantity(base * factor), confirm: 'Change amounts' }
+            : { title: 'How much of the recipe?', label: 'For example 4 for four times, or 1/3 for a third', value: formatQuantity(factor), confirm: 'Change amounts' });
+          if (answer == null || !isCurrent()) return;
+          const n = parseQuantity(answer)?.qty;
+          if (!n || n / (base || 1) > 100) { toast('Please type a number, like 10 or 1/2.', { error: true }); return; }
+          factor = n / (base || 1);
+        } else factor = Number(b.dataset.f);
+        persist();
+        draw();
+      };
     });
     app.querySelectorAll('.ing-list input[type=checkbox]').forEach((cb) => {
       cb.onchange = () => {
@@ -258,6 +278,20 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
     });
   };
 
+  const changesHtml = (o) => {
+    const part = (name, before, after) => {
+      const d = diffLines(before, after);
+      if (d.every((x) => x.kind === 'same')) return '';
+      return `<h4>${name}</h4><ul class="changes">${d.filter((x) => x.kind !== 'same').map((x) => `<li class="${x.kind}"><span class="sr-only">${x.kind === 'added' ? 'Added:' : 'Was:'}</span>${esc(x.text)}</li>`).join('')}</ul>`;
+    };
+    const small = (label, a, b) => ((a || '') === (b || '') ? [] : [[label, a, b]]);
+    const facts = [...small('Name', o.title, r.title), ...small('Description', o.description, r.description), ...small('Servings', o.servings, r.servings),
+      ...small('Prep', formatMinutes(o.prep_minutes), formatMinutes(r.prep_minutes)), ...small('Cook', formatMinutes(o.cook_minutes), formatMinutes(r.cook_minutes)),
+      ...small('Total', formatMinutes(o.total_minutes), formatMinutes(r.total_minutes))];
+    const lines = (k) => facts.filter((f) => f[k]).map((f) => `${f[0]}: ${f[k]}`);
+    return part('Details', lines(1), lines(2)) + part('Ingredients', o.ingredients, r.ingredients) + part('Instructions', o.instructions, r.instructions);
+  };
+
   const actions = {
     print: () => window.print(),
     share: async () => {
@@ -291,6 +325,7 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
       const m = modal(`
         <h2>Original version</h2>
         <p class="muted">This is the recipe as it was first saved${r.source_name ? ` from ${esc(r.source_name)}` : ''}.</p>
+        ${sameContent(r) ? '' : `<div class="changes-box"><h3>What you changed</h3>${changesHtml(o)}</div>`}
         <h3>${esc(o.title)}</h3>
         ${o.servings ? `<p><strong>Servings:</strong> ${esc(o.servings)}</p>` : ''}
         <h3>Ingredients</h3><ul>${(o.ingredients || []).map((i) => `<li>${esc(i)}</li>`).join('')}</ul>
@@ -313,10 +348,21 @@ export async function renderRecipe({ app, params, isCurrent, cook }) {
       m.el.querySelector('[data-restore]')?.addEventListener('click', async () => {
         if (!(await confirmDialog({ title: 'Restore the original?', message: 'Your changes to the title, ingredients, instructions, servings and times will be replaced with the original. Your notes, rating and journal stay.', confirm: 'Restore original', danger: true }))) return;
         try {
+          const mine = Object.fromEntries(['title', 'description', 'servings', 'prep_minutes', 'cook_minutes', 'total_minutes', 'ingredients', 'instructions'].map((k) => [k, r[k]]));
           r = (await api(`/api/recipes/${id}/restore-original`, { method: 'POST' })).recipe;
           m.close();
+          clearTicks();
           draw();
-          toast('Original restored');
+          toast('Original restored', { action: 'Undo', timeout: 10000, onAction: async () => {
+            try {
+              const back = (await api(`/api/recipes/${id}`, { method: 'PUT', body: mine })).recipe;
+              toast('Your version is back');
+              if (!isCurrent()) return;
+              r = back;
+              clearTicks();
+              draw();
+            } catch (e) { toast(e.message, { error: true }); }
+          } });
         } catch (e) { toast(e.message, { error: true }); }
       });
     },
@@ -486,7 +532,8 @@ function openCookMode(r, factor, onClose) {
         <div class="cook-step">
           ${steps.length ? `
             <div class="label">${step.heading ? `${esc(step.heading)} · ` : ''}Step ${idx + 1} of ${steps.length}</div>
-            <div class="text">${esc(step.text)}</div>` : '<div class="text">This recipe has no steps yet.</div>'}
+            <div class="text">${esc(step.text)}</div>${factor !== 1 ? `<p class="hint">Making ${factorLabel(factor)}. ${SCALED_NOTE}</p>` : ''}`
+    : r.scans.length ? r.scans.map((s) => `<img class="card-photo" src="${esc(s)}" alt="Photo of the recipe">`).join('') : '<div class="text">This recipe has no steps yet.</div>'}
         </div>
       </div>
       <div class="cook-foot">
@@ -532,7 +579,7 @@ function openCookMode(r, factor, onClose) {
   });
 
   // Leaving via the browser's back button should also close cook mode.
-  const onPop = () => { if (el.isConnected) { el.remove(); document.body.style.overflow = ''; wakeLock?.release?.().catch(() => {}); document.removeEventListener('keydown', onKey); } window.removeEventListener('popstate', onPop); };
+  const onPop = () => { if (el.isConnected) { el.remove(); document.body.style.overflow = ''; wakeLock?.release?.().catch(() => {}); document.removeEventListener('keydown', onKey); document.removeEventListener('visibilitychange', onVis); } window.removeEventListener('popstate', onPop); };
   window.addEventListener('popstate', onPop);
   draw();
 }

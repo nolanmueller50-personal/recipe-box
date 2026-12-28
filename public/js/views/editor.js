@@ -3,21 +3,7 @@ import { icon } from '../icons.js';
 import { state, loadCategories, invalidateCategories } from '../state.js';
 import { navigate } from '../app.js';
 import { cropPhoto } from '../crop.js';
-
-const singular = (s) => s.toLowerCase().replace(/(ies)$/, 'y').replace(/(es|s)$/, '').trim();
-
-function matchCategories(suggested, categories) {
-  const ids = new Set();
-  for (const s of suggested || []) {
-    const k = singular(s);
-    if (!k) continue;
-    for (const c of categories) {
-      const ck = singular(c.name);
-      if (ck === k || ck.split(/\s*&\s*|\s+and\s+/).includes(k)) ids.add(c.id);
-    }
-  }
-  return [...ids];
-}
+import { guessCategories } from '../lib/categorize.js';
 
 /** Ask what to do with text that is already in the box. Resolves to 'replace', 'add' or null. */
 function replaceOrAdd(section) {
@@ -48,19 +34,21 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
   if (!isCurrent()) return;
   document.title = `${editingId ? 'Edit' : 'New'} recipe · Recipe Box`;
 
-  let selected = new Set(editingId ? recipe.categories.map((c) => c.id) : matchCategories(recipe.suggested_categories, categories));
+  let selected = new Set(editingId ? recipe.categories.map((c) => c.id) : fresh ? [] : guessCategories(recipe, categories));
   let image = recipe.image || null;
   const scans = recipe.scans || [];
   let dirty = !editingId && !fresh; // imported drafts are unsaved work
 
   app.className = 'narrow';
   app.innerHTML = `
+    <aside class="typing-photo" id="typing-photo" aria-label="Photo of the recipe" hidden></aside>
     ${editingId ? `<a class="back-link" href="#/recipe/${editingId}" data-link>${icon('back')} Back to recipe</a>` : ''}
     <form class="card" id="f" novalidate>
       <h1>${editingId ? 'Edit recipe' : fresh ? 'New recipe' : 'Check your recipe'}</h1>
       ${!editingId && !fresh ? '<p class="muted">Here is what we found. Fix anything that looks off, then save it to your recipe box.</p>' : ''}
       ${extra.warning ? `<div class="notice">${icon('alert')}<div>${esc(extra.warning)}</div></div>` : ''}
-      <div class="field" id="scans" hidden></div>
+      <div class="notice info" id="have-it" hidden></div>
+      <div class="field" id="scans"></div>
       ${extra.ocr_text ? `<details class="raw-text"><summary>Show the text we read from the photo</summary><pre>${esc(extra.ocr_text)}</pre></details>` : ''}
       <div class="error-box" hidden></div>
 
@@ -164,16 +152,72 @@ export async function renderEditor({ app, params, isCurrent, fresh }) {
   drawCats();
 
   form.addEventListener('input', () => { dirty = true; });
+  // With the photo pinned at the top of a phone, keep the box being typed in below it.
+  form.addEventListener('focusin', (e) => {
+    if (!/^(TEXTAREA|INPUT)$/.test(e.target.tagName) || !app.classList.contains('with-photo') || innerWidth >= 1000) return;
+    setTimeout(() => {
+      if (e.target.getBoundingClientRect().top < app.querySelector('#typing-photo').getBoundingClientRect().bottom) e.target.scrollIntoView({ block: 'start' });
+    }, 350);
+  });
 
   const drawScans = () => {
     const box = $('#scans');
-    box.hidden = !scans.length;
     $('#use-scan').hidden = !scans.length;
-    box.innerHTML = `<span class="label">Scanned photo${scans.length > 1 ? 's' : ''}</span><div class="scan-thumbs">${scans.map((s, i) => `<button type="button" data-scan="${esc(s)}" aria-label="View page ${i + 1}"><img src="${esc(s)}" alt=""></button>`).join('')}</div>
-      <p class="hint">Saved with the recipe so you can always look at the original.</p>`;
+    box.innerHTML = `<span class="label">Photo of the original recipe${scans.length ? '' : ' <span class="muted">(optional)</span>'}</span>
+      <div class="scan-thumbs">${scans.map((s, i) => `<span class="scan"><button type="button" data-scan="${esc(s)}" aria-label="View page ${i + 1}"><img src="${esc(s)}" alt=""></button><button type="button" class="rm" data-rm-scan="${i}" aria-label="Remove photo ${i + 1}">${icon('x')}</button></span>`).join('')}</div>
+      <div class="row">
+        ${scans.length ? `<button type="button" class="btn small" id="show-photo" aria-pressed="${showing}">${icon('image')} ${showing ? 'Hide the photo' : 'See the photo while I type'}</button>` : ''}
+        <label class="btn small photo-read">${icon('camera')} Add a photo<input type="file" accept="image/*" multiple id="add-scan" aria-label="Add a photo of the original recipe"></label>
+      </div>
+      <p class="hint">A recipe card or book page, saved with the recipe so you can always look at the original.</p>`;
     box.querySelectorAll('[data-scan]').forEach((b) => { b.onclick = () => lightbox(b.dataset.scan); });
+    box.querySelectorAll('[data-rm-scan]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmDialog({ title: 'Remove this photo?', message: 'It is taken off the recipe when you save.', confirm: 'Remove photo', danger: true }))) return;
+        scans.splice(Number(b.dataset.rmScan), 1);
+        dirty = true;
+        drawScans();
+      };
+    });
+    $('#show-photo')?.addEventListener('click', () => { showing = !showing; drawScans(); });
+    $('#add-scan').onchange = async (e) => {
+      const files = [...e.target.files];
+      const label = e.target.closest('label');
+      label.classList.add('loading');
+      try {
+        for (const f of files) {
+          if (scans.length >= 20) { toast('A recipe can have up to 20 photos.', { error: true }); break; }
+          const form = new FormData();
+          form.append('image', await shrinkImage(f, 2200, 0.88), 'photo.jpg');
+          scans.push((await api('/api/uploads', { method: 'POST', form })).path);
+          dirty = true;
+        }
+      } catch (ex) { toast(ex.message, { error: true }); }
+      if (isCurrent()) drawScans();
+    };
+    // The photo stays on screen next to (or above) the boxes being typed in.
+    const side = app.querySelector('#typing-photo');
+    side.hidden = !showing || !scans.length;
+    app.classList.toggle('with-photo', !side.hidden);
+    if (side.dataset.photos !== scans.join()) {
+      side.dataset.photos = scans.join();
+      side.innerHTML = scans.map((s) => `<img src="${esc(s)}" alt="">`).join('');
+      side.onclick = () => side.classList.toggle('zoomed');
+      side.title = 'Click to zoom';
+    }
   };
+  // Start with the photo showing when there is nothing but a photo.
+  let showing = scans.length > 0 && !recipe.ingredients?.length && !recipe.instructions?.length;
   drawScans();
+
+  if (!editingId && !fresh) {
+    api('/api/recipes/match?' + new URLSearchParams({ url: recipe.source_url || '', title: recipe.title || '' })).then(({ match }) => {
+      const note = app.querySelector('#have-it');
+      if (!match || !note || !isCurrent()) return;
+      note.innerHTML = `${icon('info')}<div>You already have <strong>${esc(match.title)}</strong> in your recipe box. <a href="#/recipe/${match.id}" data-link>Open it</a>, or save this as another one.</div>`;
+      note.hidden = false;
+    }).catch(() => {});
+  }
 
   // Fill in one box from a photo of just that part of the recipe.
   form.querySelectorAll('[data-read]').forEach((input) => {
